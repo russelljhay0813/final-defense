@@ -5068,7 +5068,7 @@ app.post(
 let server;
 
 function startServer(port) {
-  const host = READ_ONLY_MODE ? "127.0.0.1" : undefined;
+  const host = READ_ONLY_MODE ? "127.0.0.1" : process.env.HOST || undefined;
   server = app.listen(port, host, () => {
     console.log(`PIAT backend listening on http://${host || "localhost"}:${port}`);
   });

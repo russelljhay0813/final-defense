@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite dev",
     "test:e2e": "playwright test",
-    "mobile:start": "npm --prefix mobile_build exec -- expo start",
+    "mobile:start": "npm --prefix mobile_build run start --",
     "build": "vite build",
     "build:vercel": "vite build --mode vercel",
     "build:dev": "vite build --mode development",
