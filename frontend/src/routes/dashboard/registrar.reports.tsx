@@ -2,6 +2,18 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { FileText, Users, BookOpen, GraduationCap, Download } from "lucide-react";
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  LabelList,
+  Legend,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import { RegistrarBreadcrumb } from "@/components/RegistrarBreadcrumb";
 import { useAuth } from "@/lib/auth-context";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -347,9 +359,13 @@ function RegistrarReports() {
       desc: "All curriculum subjects across programs",
     },
   ];
+  const programDistribution = Object.entries(enrollmentData?.byProgram ?? {}).map(
+    ([name, value]) => ({ name, students: Number(value) }),
+  );
 
   return (
     <div className="space-y-6">
+      <RegistrarBreadcrumb current="Reports" />
       <div>
         <h1 className="font-heading text-xl font-bold text-foreground">Reports</h1>
         <p className="text-sm text-muted-foreground">Generate reports from real database records</p>
@@ -379,12 +395,21 @@ function RegistrarReports() {
         <h2 className="font-heading text-base font-semibold text-foreground">
           {reports.find((r) => r.id === reportType)?.label}
         </h2>
-        <button
-          onClick={handleExport}
-          className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90"
-        >
-          <Download className="h-4 w-4" /> Export CSV
-        </button>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-2 rounded-lg border px-4 py-2 text-sm font-medium hover:bg-muted"
+          >
+            Print Report
+          </button>
+          <button
+            onClick={handleExport}
+            className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90"
+          >
+            <Download className="h-4 w-4" /> Export CSV
+          </button>
+        </div>
       </div>
 
       {(metadataError || reportError) && (
@@ -404,10 +429,10 @@ function RegistrarReports() {
               <h3 className="font-heading text-sm font-semibold text-foreground mb-2">
                 By Program
               </h3>
-              {Object.entries(enrollmentData.byProgram || {}).map(([k, v]) => (
-                <div key={k} className="flex justify-between py-1 border-b last:border-0">
-                  <span className="text-xs text-muted-foreground">{k}</span>
-                  <span className="text-xs font-medium text-foreground">{v as number}</span>
+              {programDistribution.map(({ name, students }) => (
+                <div key={name} className="flex justify-between py-1 border-b last:border-0">
+                  <span className="text-xs text-muted-foreground">{name}</span>
+                  <span className="text-xs font-medium text-foreground">{students}</span>
                 </div>
               ))}
             </div>
@@ -434,14 +459,71 @@ function RegistrarReports() {
               ))}
             </div>
           </div>
+          {programDistribution.length > 0 && (
+            <div className="mt-5 grid gap-4 border-t pt-5 lg:grid-cols-2">
+              <div className="min-h-72">
+                <h3 className="mb-2 text-sm font-semibold text-foreground">
+                  Enrollment distribution by program
+                </h3>
+                <ResponsiveContainer
+                  width="100%"
+                  height={Math.max(260, programDistribution.length * 34)}
+                >
+                  <BarChart
+                    data={programDistribution}
+                    layout="vertical"
+                    margin={{ left: 8, right: 28 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" />
+                    <XAxis type="number" allowDecimals={false} />
+                    <YAxis
+                      type="category"
+                      dataKey="name"
+                      width={150}
+                      interval={0}
+                      tick={{ fontSize: 10 }}
+                    />
+                    <Tooltip />
+                    <Bar dataKey="students" fill="#7f1d1d">
+                      <LabelList dataKey="students" position="right" />
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+              <div className="h-72">
+                <h3 className="mb-2 text-sm font-semibold text-foreground">
+                  Student distribution by year level
+                </h3>
+                <ResponsiveContainer width="100%" height="90%">
+                  <BarChart
+                    data={Object.entries(enrollmentData.byYear).map(([name, value]) => ({
+                      name,
+                      students: Number(value),
+                    }))}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" />
+                    <XAxis dataKey="name" tick={{ fontSize: 11 }} />
+                    <YAxis allowDecimals={false} />
+                    <Tooltip />
+                    <Legend />
+                    <Bar dataKey="students" fill="#7f1d1d" />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          )}
           <div className="mt-4 grid gap-3 border-t pt-4 sm:grid-cols-2">
             <p className="text-xs text-muted-foreground">
               {enrollmentStudentLabel(enrollmentData.filters.status)}:{" "}
               <span className="font-bold text-foreground">{enrollmentData.totalEnrolled}</span>
+              <span className="block">Distinct students matching the applied filters.</span>
             </p>
             <p className="text-xs text-muted-foreground">
               Subject Enrollments:{" "}
               <span className="font-bold text-foreground">{enrollmentData.subjectEnrollments}</span>
+              <span className="block">
+                Enrollment records across subjects; not distinct students.
+              </span>
             </p>
           </div>
         </div>

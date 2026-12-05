@@ -50,7 +50,11 @@ const roleNavItems: Record<UserRole, NavItem[]> = {
     { title: "My Profile", url: "/dashboard/student/profile", icon: Settings },
     { title: "Enrollment", url: "/dashboard/student/enrollment", icon: ClipboardList },
     { title: "Grades", url: "/dashboard/student/grades", icon: BookOpen },
-    { title: "Faculty Evaluation", url: "/dashboard/student/faculty-evaluation", icon: ClipboardCheck },
+    {
+      title: "Faculty Evaluation",
+      url: "/dashboard/student/faculty-evaluation",
+      icon: ClipboardCheck,
+    },
     { title: "Schedule", url: "/dashboard/student/schedule", icon: Calendar },
     { title: "Announcements", url: "/dashboard/announcements", icon: Megaphone },
   ],
@@ -69,7 +73,11 @@ const roleNavItems: Record<UserRole, NavItem[]> = {
     { title: "Dashboard", url: "/dashboard/admin", icon: LayoutDashboard },
     { title: "Users", url: "/dashboard/admin/users", icon: Users },
     { title: "Analytics", url: "/dashboard/admin/analytics", icon: BarChart3 },
-    { title: "Faculty Evaluation", url: "/dashboard/admin/faculty-evaluations", icon: ClipboardCheck },
+    {
+      title: "Faculty Evaluation",
+      url: "/dashboard/admin/faculty-evaluations",
+      icon: ClipboardCheck,
+    },
     { title: "Security", url: "/dashboard/admin/security", icon: Shield },
     { title: "Settings", url: "/dashboard/admin/settings", icon: Settings },
     { title: "Announcements", url: "/dashboard/admin/announcements", icon: Megaphone },
@@ -85,7 +93,11 @@ const roleNavItems: Record<UserRole, NavItem[]> = {
     { title: "Faculty Assignment", url: "/dashboard/registrar/faculty", icon: Users },
     { title: "Academic Records", url: "/dashboard/registrar/records", icon: FileText },
     { title: "Reports", url: "/dashboard/registrar/reports", icon: PieChart },
-    { title: "Evaluation Monitoring", url: "/dashboard/registrar/evaluations", icon: ClipboardCheck },
+    {
+      title: "Evaluation Monitoring",
+      url: "/dashboard/registrar/evaluations",
+      icon: ClipboardCheck,
+    },
     { title: "Announcements", url: "/dashboard/announcements", icon: Megaphone },
     { title: "Profile", url: "/dashboard/registrar/profile", icon: Settings },
   ],
@@ -180,8 +192,23 @@ export function AppSidebar() {
                 const isApplicationsItem = item.url === "/dashboard/registrar/registrations";
                 return (
                   <SidebarMenuItem key={item.title}>
-                    <SidebarMenuButton asChild isActive={active}>
-                      <Link to={item.url} className={isApplicationsItem ? "relative" : undefined}>
+                    <SidebarMenuButton
+                      asChild
+                      isActive={active}
+                      className={
+                        active
+                          ? "border-l-2 border-sidebar-primary text-sidebar-primary-foreground"
+                          : "text-sidebar-foreground/80"
+                      }
+                    >
+                      <Link
+                        to={item.url}
+                        className={
+                          isApplicationsItem
+                            ? "relative text-sidebar-foreground/80 data-[active=true]:text-sidebar-primary-foreground"
+                            : "text-sidebar-foreground/80 data-[active=true]:text-sidebar-primary-foreground"
+                        }
+                      >
                         <item.icon className="h-4 w-4" />
                         {!collapsed && <span>{item.title}</span>}
                         {isApplicationsItem && applicationCountError && (

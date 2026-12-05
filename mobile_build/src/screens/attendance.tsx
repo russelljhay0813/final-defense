@@ -1,12 +1,17 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, FlatList, Pressable, StyleSheet, View } from "react-native";
-import { Button, Card, Icon, Text, TextInput } from "react-native-paper";
+import { ActivityIndicator, Button, Card, Icon, Text, TextInput } from "react-native-paper";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { fetchOfferingStudents } from "../lib/api";
 import {
   getAttendanceRecord,
   getOfferingById,
   getOfferingRoster,
+  getOfferingRosterCacheInfo,
+  replaceOfferingRosterCache,
   restoreAttendanceRecord,
   saveAttendanceRecord,
+  upsertStudents,
   type AttendanceRecord,
   type OfferingRecord,
   type RosterStudent,
@@ -14,6 +19,7 @@ import {
 import { useSyncStore } from "../lib/sync-store";
 import { useToastStore } from "../lib/toast-store";
 import { generateId } from "../lib/utils";
+import { BackButton } from "../components/BackButton";
 import { colors, ConnectionPill } from "../components/MobileShell";
 
 const statuses = [
@@ -51,10 +57,16 @@ export default function SubjectAttendanceScreen({ offeringId }: { offeringId: st
   const [selectedStatus, setSelectedStatus] = useState<Record<string, string>>({});
   const [offering, setOffering] = useState<OfferingRecord | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [dateInput, setDateInput] = useState(() => localDateString(new Date()));
   const [loadingError, setLoadingError] = useState<string | null>(null);
+  const [rosterState, setRosterState] = useState<
+    "loading" | "current" | "cached" | "empty" | "error"
+  >("loading");
   const [lastUndo, setLastUndo] = useState<UndoState | null>(null);
+  const rosterRequest = useRef(0);
   const sync = useSyncStore();
+  const isConnected = useSyncStore((state) => state.isConnected);
   const toast = useToastStore((state) => state.showToast);
   const validDate = isValidDate(dateInput);
 
@@ -64,26 +76,112 @@ export default function SubjectAttendanceScreen({ offeringId }: { offeringId: st
     return () => clearTimeout(timeout);
   }, [lastUndo]);
 
-  useEffect(() => {
-    if (!offeringId || !validDate) return;
-    setLoading(true);
+  const loadRoster = useCallback(async (isRefresh = false) => {
+    const requestId = ++rosterRequest.current;
+    if (!offeringId || !validDate) {
+      setLoadingError("A valid offering and attendance date are required.");
+      setRosterState("error");
+      setLoading(false);
+      return;
+    }
+    if (isRefresh) setRefreshing(true);
+    else setLoading(true);
     setLoadingError(null);
-    Promise.all([getOfferingById(offeringId), getOfferingRoster(offeringId, dateInput)])
-      .then(([offeringData, roster]) => {
-        setOffering(offeringData);
-        setStudents(roster);
-        const initial: Record<string, string> = {};
-        roster.forEach((row: Student) => {
-          if (row.attendanceStatus) initial[row.studentId] = row.attendanceStatus;
+    try {
+      const [offeringData, cachedRoster, cacheInfo] = await Promise.all([
+        getOfferingById(offeringId),
+        getOfferingRoster(offeringId, dateInput),
+        getOfferingRosterCacheInfo(offeringId),
+      ]);
+      if (requestId !== rosterRequest.current) return;
+      setOffering(offeringData);
+      const hasCachedRoster = cacheInfo !== null || cachedRoster.length > 0;
+      if (hasCachedRoster) {
+        setStudents(cachedRoster);
+        const cachedStatuses: Record<string, string> = {};
+        cachedRoster.forEach((row) => {
+          if (row.attendanceStatus) cachedStatuses[row.studentId] = row.attendanceStatus;
         });
-        setSelectedStatus(initial);
-      })
-      .catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : String(error);
-        setLoadingError(`Unable to load the cached class roster: ${message}`);
-      })
-      .finally(() => setLoading(false));
-  }, [offeringId, dateInput, validDate]);
+        setSelectedStatus(cachedStatuses);
+      }
+
+      if (!isConnected) {
+        if (hasCachedRoster) {
+          setRosterState(cacheInfo?.studentCount === 0 ? "empty" : "cached");
+          setLoadingError(null);
+        } else {
+          setStudents([]);
+          setSelectedStatus({});
+          setRosterState("error");
+          setLoadingError("No saved roster is available offline. Connect and retry.");
+        }
+        return;
+      }
+
+      try {
+        const latestStudents = await fetchOfferingStudents(offeringId);
+        if (requestId !== rosterRequest.current) return;
+        await upsertStudents(
+          latestStudents.map((student) => ({
+            id: student.id,
+            studentId: student.studentId,
+            firstName: student.firstName,
+            lastName: student.lastName,
+            program: student.program ?? null,
+            yearLevel: student.yearLevel ?? null,
+            semester: student.semester ?? null,
+            academicYear: student.academicYear ?? null,
+          })),
+        );
+        await replaceOfferingRosterCache(
+          offeringId,
+          latestStudents.map((student) => student.studentId),
+        );
+        const refreshedRoster = await getOfferingRoster(offeringId, dateInput);
+        if (requestId !== rosterRequest.current) return;
+        setStudents(refreshedRoster);
+        const refreshedStatuses: Record<string, string> = {};
+        refreshedRoster.forEach((row) => {
+          if (row.attendanceStatus) refreshedStatuses[row.studentId] = row.attendanceStatus;
+        });
+        setSelectedStatus(refreshedStatuses);
+        setRosterState(refreshedRoster.length === 0 ? "empty" : "current");
+      } catch {
+        if (requestId !== rosterRequest.current) return;
+        setRosterState(
+          hasCachedRoster ? (cacheInfo?.studentCount === 0 ? "empty" : "cached") : "error",
+        );
+        if (!hasCachedRoster) {
+          setStudents([]);
+          setSelectedStatus({});
+        }
+        setLoadingError(
+          hasCachedRoster
+            ? "Roster refresh failed. Your saved roster is unchanged."
+            : "Unable to load the roster. Check your connection and retry.",
+        );
+      }
+    } catch (error) {
+      if (requestId !== rosterRequest.current) return;
+      const message = error instanceof Error ? error.message : String(error);
+      setStudents([]);
+      setSelectedStatus({});
+      setRosterState("error");
+      setLoadingError(`Unable to load the saved roster: ${message}`);
+    } finally {
+      if (requestId === rosterRequest.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    }
+  }, [dateInput, isConnected, offeringId, validDate]);
+
+  useEffect(() => {
+    void loadRoster();
+    return () => {
+      rosterRequest.current += 1;
+    };
+  }, [loadRoster]);
 
   const filteredStudents = useMemo(() => {
     const needle = search.toLowerCase();
@@ -329,8 +427,9 @@ export default function SubjectAttendanceScreen({ offeringId }: { offeringId: st
   };
 
   return (
-    <View style={styles.container}>
+    <SafeAreaView style={styles.container} edges={["top", "bottom"]}>
       <View style={styles.header}>
+        <BackButton />
         <View style={styles.flex}>
           <Text style={styles.eyebrow}>TAKE ATTENDANCE</Text>
           <Text style={styles.title}>{offering?.subjectCode ?? "Attendance"}</Text>
@@ -374,7 +473,11 @@ export default function SubjectAttendanceScreen({ offeringId }: { offeringId: st
             <View>
               <Text style={styles.summaryTitle}>{dateInput}</Text>
               <Text style={styles.caption}>
-                {students.length} {students.length === 1 ? "student" : "students"} enrolled
+                {loading
+                  ? "Loading roster..."
+                  : rosterState === "error"
+                    ? "Roster unavailable"
+                    : `${students.length} ${students.length === 1 ? "student" : "students"} enrolled`}
               </Text>
             </View>
             <View style={styles.bulkActions}>
@@ -383,7 +486,13 @@ export default function SubjectAttendanceScreen({ offeringId }: { offeringId: st
                 compact
                 buttonColor={colors.teal}
                 onPress={markAllPresent}
-                disabled={!students.length || !validDate || loading || sync.isSyncing}
+                disabled={
+                  !students.length ||
+                  !validDate ||
+                  loading ||
+                  (rosterState !== "current" && rosterState !== "cached") ||
+                  sync.isSyncing
+                }
               >
                 Mark all present
               </Button>
@@ -392,7 +501,13 @@ export default function SubjectAttendanceScreen({ offeringId }: { offeringId: st
                 compact
                 textColor={colors.teal}
                 onPress={markRemainingPresent}
-                disabled={!students.length || !validDate || loading || sync.isSyncing}
+                disabled={
+                  !students.length ||
+                  !validDate ||
+                  loading ||
+                  (rosterState !== "current" && rosterState !== "cached") ||
+                  sync.isSyncing
+                }
               >
                 Mark remaining ({students.filter((student) => !(selectedStatus[student.studentId] ?? student.attendanceStatus)).length})
               </Button>
@@ -436,20 +551,91 @@ export default function SubjectAttendanceScreen({ offeringId }: { offeringId: st
         activeOutlineColor={colors.teal}
       />
       {loading ? (
-        <Text style={styles.loading}>Loading cached roster...</Text>
-      ) : loadingError ? (
-        <Text style={styles.error}>{loadingError}</Text>
-      ) : (
+        <View style={styles.rosterMessage}>
+          <ActivityIndicator color={colors.teal} />
+          <Text style={styles.loading}>Loading roster...</Text>
+        </View>
+      ) : null}
+      {!loading && rosterState === "error" ? (
+        <Card style={styles.rosterNotice}>
+          <Card.Content>
+            <Text style={styles.error}>{loadingError ?? "Unable to load the roster."}</Text>
+            <Button
+              mode="outlined"
+              icon="refresh"
+              textColor={colors.teal}
+              onPress={() => void loadRoster(true)}
+              loading={refreshing}
+              disabled={refreshing}
+            >
+              Retry
+            </Button>
+          </Card.Content>
+        </Card>
+      ) : null}
+      {!loading && rosterState === "empty" ? (
+        <Card style={styles.rosterNotice}>
+          <Card.Content>
+            <Text style={styles.emptyTitle}>
+              No students are currently enrolled in this subject.
+            </Text>
+            {loadingError ? <Text style={styles.error}>{loadingError}</Text> : null}
+            <Button
+              mode="outlined"
+              icon="refresh"
+              textColor={colors.teal}
+              onPress={() => void loadRoster(true)}
+              loading={refreshing}
+              disabled={refreshing}
+            >
+              Refresh Roster
+            </Button>
+          </Card.Content>
+        </Card>
+      ) : null}
+      {!loading && rosterState === "cached" ? (
+        <View style={styles.cachedNotice}>
+          <Text style={styles.caption}>
+            {loadingError ?? "Showing the saved roster; it may be awaiting refresh."}
+          </Text>
+          <Button
+            mode="text"
+            icon="refresh"
+            textColor={colors.teal}
+            onPress={() => void loadRoster(true)}
+            loading={refreshing}
+            disabled={refreshing}
+          >
+            Refresh Roster
+          </Button>
+        </View>
+      ) : null}
+      {!loading && rosterState === "current" ? (
+        <View style={styles.currentNotice}>
+          <Text style={styles.caption}>Roster is up to date.</Text>
+          <Button
+            mode="text"
+            icon="refresh"
+            textColor={colors.teal}
+            onPress={() => void loadRoster(true)}
+            loading={refreshing}
+            disabled={refreshing}
+          >
+            Refresh Roster
+          </Button>
+        </View>
+      ) : null}
+      {!loading &&
+      (rosterState === "current" || rosterState === "cached") &&
+      students.length > 0 ? (
         <FlatList
           data={filteredStudents}
           keyExtractor={(item) => item.studentId}
           renderItem={renderStudent}
           contentContainerStyle={styles.list}
-          ListEmptyComponent={
-            <Text style={styles.empty}>No enrolled students found in the cached roster.</Text>
-          }
+          ListEmptyComponent={<Text style={styles.empty}>No students match this search.</Text>}
         />
-      )}
+      ) : null}
       {sync.progress ? (
         <Text style={styles.caption}>
           Syncing {sync.progress.completed} of {sync.progress.total} records...
@@ -474,7 +660,7 @@ export default function SubjectAttendanceScreen({ offeringId }: { offeringId: st
       >
         {sync.isSyncing ? "Syncing attendance..." : "Sync saved attendance"}
       </Button>
-    </View>
+    </SafeAreaView>
   );
 }
 
@@ -508,6 +694,11 @@ const styles = StyleSheet.create({
   statusButton: { flex: 1, minHeight: 48, borderRadius: 9, paddingHorizontal: 2, alignItems: "center", justifyContent: "center", gap: 2, borderWidth: 1 },
   statusText: { fontSize: 10, fontWeight: "700" },
   loading: { color: colors.muted, textAlign: "center", marginTop: 30 },
+  rosterMessage: { alignItems: "center", paddingVertical: 18 },
+  rosterNotice: { backgroundColor: colors.white, borderRadius: 12, marginBottom: 8 },
+  emptyTitle: { color: colors.ink, fontWeight: "700", marginBottom: 8 },
+  cachedNotice: { backgroundColor: colors.tealSoft, borderRadius: 10, paddingHorizontal: 10, marginBottom: 8 },
+  currentNotice: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 4 },
   error: { color: colors.red, fontSize: 12, marginBottom: 8 },
   empty: { color: colors.muted, textAlign: "center", marginTop: 30 },
   save: { marginTop: 8 },

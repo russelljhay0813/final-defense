@@ -9,9 +9,10 @@
     "ios": "expo start --ios",
     "web": "expo start --web",
     "lint": "eslint .",
-    "test:queue": "node --experimental-strip-types --test src/lib/attendance-sync-policy.test.mjs"
+    "test:queue": "node --experimental-strip-types --test src/lib/attendance-sync-policy.test.mjs src/lib/native-icon-assets.test.mjs"
   },
   "dependencies": {
+    "@expo/vector-icons": "^15.0.2",
     "@react-native-community/netinfo": "12.0.1",
     "@tanstack/react-query": "^5.0.0",
     "@tanstack/react-query-persist-client": "^5.0.0",

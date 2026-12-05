@@ -1,20 +1,24 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { motion } from "framer-motion";
 import { BookOpen, Users, Calendar, MapPin, GraduationCap, ArrowLeft, Search } from "lucide-react";
-import { useAuth } from "@/lib/auth-context";
 import { useEffect, useState, useCallback, useMemo } from "react";
-import { fetchSubjectOfferings, type SubjectOffering } from "@/lib/api";
-import { fetchEnrollments, fetchStudents, fetchGrades, fetchAttendanceRecords } from "@/lib/api";
+import {
+  fetchFacultyOfferingStudents,
+  fetchFacultyOfferings,
+  fetchGrades,
+  fetchAttendanceRecords,
+  type FacultyRosterStudent,
+  type SubjectOffering,
+} from "@/lib/api";
 
 export const Route = createFileRoute("/dashboard/faculty/subject-details")({
   component: SubjectDetailsPage,
 });
 
 function SubjectDetailsPage() {
-  const { user } = useAuth();
   const offeringId = (Route.useParams() as any).offeringId as string | undefined;
   const [offering, setOffering] = useState<SubjectOffering | null>(null);
-  const [enrolledStudents, setEnrolledStudents] = useState<any[]>([]);
+  const [enrolledStudents, setEnrolledStudents] = useState<FacultyRosterStudent[]>([]);
   const [loading, setLoading] = useState(true);
   const [grades, setGrades] = useState<any[]>([]);
   const [attendanceStatus, setAttendanceStatus] = useState<Record<string, string>>({});
@@ -22,9 +26,9 @@ function SubjectDetailsPage() {
 
   const loadOffering = useCallback(async () => {
     try {
-      const allOfferings = await fetchSubjectOfferings();
+      const allOfferings = await fetchFacultyOfferings();
       const found = allOfferings.find((o) => o.id === offeringId);
-      if (found && found.facultyId === user?.id) {
+      if (found) {
         setOffering(found);
       } else {
         setOffering(null);
@@ -32,7 +36,7 @@ function SubjectDetailsPage() {
     } catch {
       setOffering(null);
     }
-  }, [offeringId, user?.id]);
+  }, [offeringId]);
 
   useEffect(() => {
     loadOffering();
@@ -42,25 +46,22 @@ function SubjectDetailsPage() {
     const loadEnrolledStudents = async () => {
       if (!offering) return;
       try {
-        const enrollments = await fetchEnrollments({ offeringId: offering.id });
-        const studentIds = enrollments.map((e) => e.studentId);
-        const allStudents = await fetchStudents();
-        const offeringStudents = allStudents.filter((s) => studentIds.includes(s.id));
+        const offeringStudents = await fetchFacultyOfferingStudents(offering.id);
         setEnrolledStudents(offeringStudents);
 
         const statusMap: Record<string, string> = {};
-        for (const studentId of studentIds) {
+        for (const student of offeringStudents) {
           try {
             const records = await fetchAttendanceRecords({
               offeringId: offering.id,
-              studentId,
+              studentId: student.studentId,
             });
             const latest = records.sort((a, b) => b.updatedAt - a.updatedAt)[0];
-            statusMap[studentId] = latest
+            statusMap[student.id] = latest
               ? latest.status.charAt(0).toUpperCase() + latest.status.slice(1)
               : "—";
           } catch {
-            statusMap[studentId] = "—";
+            statusMap[student.id] = "—";
           }
         }
         setAttendanceStatus(statusMap);

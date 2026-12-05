@@ -20,6 +20,7 @@ const db: SQLite.SQLiteDatabase = isWeb
 const webOfferings = new Map<string, OfferingRecord>();
 const webStudents = new Map<string, CachedStudent>();
 const webOfferingStudents = new Map<string, Set<string>>();
+const webOfferingRosterRefreshes = new Map<string, number>();
 const webAttendance = new Map<string, AttendanceRecord>();
 const webServerAttendance = new Map<string, ServerAttendanceSnapshot>();
 const validAttendanceStatuses = new Set(["present", "late", "absent", "excused"]);
@@ -77,6 +78,12 @@ async function initializeDb() {
       offeringId TEXT NOT NULL,
       studentId TEXT NOT NULL,
       PRIMARY KEY (offeringId, studentId)
+    );
+
+    CREATE TABLE IF NOT EXISTS offering_roster_cache (
+      offeringId TEXT PRIMARY KEY,
+      refreshedAt INTEGER NOT NULL,
+      studentCount INTEGER NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS attendance (
@@ -240,6 +247,11 @@ export interface RosterStudent extends CachedStudent {
   serverUpdatedAt?: number;
 }
 
+export interface OfferingRosterCacheInfo {
+  refreshedAt: number;
+  studentCount: number;
+}
+
 export interface AttendanceSyncSummary {
   pendingCount: number;
   syncingCount: number;
@@ -356,6 +368,7 @@ export async function replaceFacultyAssignmentCache(
       if (offering.facultyId === facultyId && !offerings.some((item) => item.id === offeringId)) {
         webOfferings.delete(offeringId);
         webOfferingStudents.delete(offeringId);
+        webOfferingRosterRefreshes.delete(offeringId);
       }
     }
     offerings.forEach((offering) => webOfferings.set(offering.id, { ...offering, facultyId }));
@@ -371,6 +384,7 @@ export async function replaceFacultyAssignmentCache(
     for (const row of cached) {
       if (!assignedIds.includes(row.id)) {
         await db.runAsync(`DELETE FROM offering_students WHERE offeringId = ?`, [row.id]);
+        await db.runAsync(`DELETE FROM offering_roster_cache WHERE offeringId = ?`, [row.id]);
         await db.runAsync(`DELETE FROM offerings WHERE id = ?`, [row.id]);
       }
     }
@@ -382,7 +396,67 @@ export async function replaceOfferingRosterCache(
   offeringId: string,
   studentIds: string[],
 ): Promise<void> {
-  await upsertOfferingStudents(offeringId, studentIds);
+  const refreshedAt = Date.now();
+  if (isWeb) {
+    webOfferingStudents.set(offeringId, new Set(studentIds));
+    webOfferingRosterRefreshes.set(offeringId, refreshedAt);
+    const offering = webOfferings.get(offeringId);
+    if (offering) webOfferings.set(offeringId, { ...offering, enrolledStudentCount: studentIds.length });
+    return;
+  }
+  await initDb();
+  await db.withTransactionAsync(async () => {
+    await db.runAsync(`DELETE FROM offering_students WHERE offeringId = ?`, [offeringId]);
+    for (const studentId of studentIds) {
+      await db.runAsync(
+        `INSERT OR IGNORE INTO offering_students (offeringId, studentId) VALUES (?, ?)`,
+        [offeringId, studentId],
+      );
+    }
+    await db.runAsync(
+      `INSERT INTO offering_roster_cache (offeringId, refreshedAt, studentCount)
+       VALUES (?, ?, ?)
+       ON CONFLICT(offeringId) DO UPDATE SET
+         refreshedAt = excluded.refreshedAt,
+         studentCount = excluded.studentCount`,
+      [offeringId, refreshedAt, studentIds.length],
+    );
+    await db.runAsync(
+      `UPDATE offerings SET enrolledStudentCount = ? WHERE id = ?`,
+      [studentIds.length, offeringId],
+    );
+  });
+}
+
+export async function getOfferingRosterCacheInfo(
+  offeringId: string,
+): Promise<OfferingRosterCacheInfo | null> {
+  if (isWeb) {
+    const refreshedAt = webOfferingRosterRefreshes.get(offeringId);
+    return refreshedAt == null
+      ? null
+      : {
+          refreshedAt,
+          studentCount: webOfferingStudents.get(offeringId)?.size ?? 0,
+        };
+  }
+  await initDb();
+  return await db.getFirstAsync<OfferingRosterCacheInfo>(
+    `SELECT refreshedAt, studentCount FROM offering_roster_cache WHERE offeringId = ?`,
+    [offeringId],
+  );
+}
+
+export async function getCachedOfferingRosterStudentCount(
+  offeringId: string,
+): Promise<number> {
+  if (isWeb) return webOfferingStudents.get(offeringId)?.size ?? 0;
+  await initDb();
+  const row = (await db.getFirstAsync(
+    `SELECT COUNT(*) AS count FROM offering_students WHERE offeringId = ?`,
+    [offeringId],
+  )) as { count: number } | null;
+  return row?.count ?? 0;
 }
 
 export async function upsertServerAttendance(

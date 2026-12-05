@@ -28,9 +28,13 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { toast } from "sonner";
-import { useAuth } from "@/lib/auth-context";
-import { fetchSubjectOfferings, type SubjectOffering } from "@/lib/api";
-import { fetchEnrollments, fetchStudents, fetchGrades, addOrUpdateGrade } from "@/lib/api";
+import {
+  fetchFacultyOfferingStudents,
+  fetchFacultyOfferings,
+  fetchGrades,
+  addOrUpdateGrade,
+  type SubjectOffering,
+} from "@/lib/api";
 
 type GradingPeriod = "prelim" | "midterm" | "final";
 
@@ -70,7 +74,6 @@ export const Route = createFileRoute("/dashboard/faculty/grades")({
 });
 
 function FacultyGrades() {
-  const { user } = useAuth();
   const [facultyOfferings, setFacultyOfferings] = useState<SubjectOffering[]>([]);
   const [enrolledStudents, setEnrolledStudents] = useState<any[]>([]);
   const [grades, setGrades] = useState<any[]>([]);
@@ -84,16 +87,14 @@ function FacultyGrades() {
 
   useEffect(() => {
     const loadFacultyOfferings = async () => {
-      if (!user?.id) return;
       try {
-        const allOfferings = await fetchSubjectOfferings();
-        setFacultyOfferings(allOfferings.filter((o) => o.facultyId === (user.facultyId || user.id)));
+        setFacultyOfferings(await fetchFacultyOfferings());
       } catch {
         setFacultyOfferings([]);
       }
     };
     loadFacultyOfferings();
-  }, [user?.id]);
+  }, []);
 
   useEffect(() => {
     if (!selectedOfferingId) {
@@ -105,10 +106,7 @@ function FacultyGrades() {
 
     const loadEnrolledStudents = async () => {
       try {
-        const enrollments = await fetchEnrollments({ offeringId: selectedOfferingId });
-        const studentIds = enrollments.map((e) => e.studentId);
-        const allStudents = await fetchStudents();
-        setEnrolledStudents(allStudents.filter((s) => studentIds.includes(s.id)));
+        setEnrolledStudents(await fetchFacultyOfferingStudents(selectedOfferingId));
       } catch {
         setEnrolledStudents([]);
       }

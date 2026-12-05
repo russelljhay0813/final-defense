@@ -2898,6 +2898,7 @@ app.get(
     const identity = req.userContext;
     const studentIdStr = req.query.studentId ? String(req.query.studentId) : null;
     const studentUuid = studentIdStr ? await resolveStudentUuid(studentIdStr) : null;
+    const offeringId = req.query.offeringId ? String(req.query.offeringId) : null;
     const status = req.query.status ? String(req.query.status) : null;
 
     let where = "1=1";
@@ -2929,6 +2930,10 @@ app.get(
       }
       where += " AND e.studentId = ?";
       params.push(studentUuid);
+    }
+    if (offeringId) {
+      where += " AND e.subjectOfferingId = ?";
+      params.push(offeringId);
     }
     if (status) {
       where += " AND e.status = ?";
@@ -4805,6 +4810,7 @@ app.get("/api/reports/enrollment", requireJwtRole("admin", "registrar"), async (
     "s.status IN ('approved', 'active')",
     "u.role = 'student'",
     "u.status = 'active'",
+    "p.status = 'active'",
   ];
   const params = [];
   if (status !== "all") {
@@ -4843,12 +4849,18 @@ app.get("/api/reports/enrollment", requireJwtRole("admin", "registrar"), async (
     ),
     all(
       db,
-      `SELECT COALESCE(p.name, 'Unassigned') AS label,
-              COUNT(DISTINCT e.studentId) AS count
-       ${filteredEnrollmentFrom}
-       GROUP BY COALESCE(p.name, 'Unassigned')
-       ORDER BY label`,
-      params,
+      `SELECT p.name AS label,
+              COUNT(DISTINCT scoped.studentId) AS count
+       FROM programs p
+       LEFT JOIN (
+         SELECT p.id AS programId, e.studentId
+         ${filteredEnrollmentFrom}
+         GROUP BY p.id, e.studentId
+       ) scoped ON scoped.programId = p.id
+       WHERE p.status = 'active'${program ? " AND p.id = ?" : ""}
+       GROUP BY p.id, p.name
+       ORDER BY p.name`,
+      program ? [...params, program.id] : params,
     ),
     all(
       db,
@@ -5042,11 +5054,16 @@ app.post(
     });
 
     if (finalizedCount > 0) {
+      const recordIds = eligibleGrades
+        .filter((grade) => eligibleGrades.find((candidate) => candidate.id === grade.id))
+        .map((grade) => grade.id)
+        .slice(0, 100)
+        .join(",");
       await createActivityLog(
         req.userContext.userId,
         req.userContext.role,
         "Finalized student grades",
-        `${studentId}: ${finalizedCount} records`,
+        `${studentId}: ${finalizedCount} records finalized; previousStatus=${eligibleGrades.map((grade) => grade.status).join("|")}; resultingStatus=finalized; recordIds=${recordIds || "none"}`,
         req.userContext.role,
       );
     }

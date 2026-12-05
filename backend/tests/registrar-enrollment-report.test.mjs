@@ -111,6 +111,12 @@ async function insertAcademicFixtures(db) {
   const historicalSemesterId = `${prefix}-semester-historical`;
   const programAId = `${prefix}-program-a`;
   const programBId = `${prefix}-program-b`;
+  const programAName = `${prefix} Program A`;
+  const programBName = `${prefix} Program B`;
+  const programZeroId = `${prefix}-program-zero`;
+  const inactiveProgramId = `${prefix}-program-inactive`;
+  const programZeroName = `${prefix} Program Zero`;
+  const inactiveProgramName = `${prefix} Program Inactive`;
   const userIds = Array.from({ length: 7 }, (_, index) => `${prefix}-user-${index + 1}`);
   const studentIds = Array.from({ length: 7 }, (_, index) => `${prefix}-student-${index + 1}`);
   const studentNumbers = Array.from({ length: 7 }, (_, index) => `${prefix}-number-${index + 1}`);
@@ -156,8 +162,22 @@ async function insertAcademicFixtures(db) {
   await dbRun(
     db,
     `INSERT INTO programs (id, name, status, createdAt)
-     VALUES (?, ?, 'active', ?), (?, ?, 'active', ?)`,
-    [programAId, `${prefix} Program A`, timestamp, programBId, `${prefix} Program B`, timestamp],
+     VALUES (?, ?, 'active', ?), (?, ?, 'active', ?),
+            (?, ?, 'active', ?), (?, ?, 'archived', ?)`,
+    [
+      programAId,
+      programAName,
+      timestamp,
+      programBId,
+      programBName,
+      timestamp,
+      programZeroId,
+      programZeroName,
+      timestamp,
+      inactiveProgramId,
+      inactiveProgramName,
+      timestamp,
+    ],
   );
 
   const subject = await dbGet(db, "SELECT id FROM subjects ORDER BY id LIMIT 1");
@@ -278,6 +298,12 @@ async function insertAcademicFixtures(db) {
     historicalSemesterId,
     programAId,
     programBId,
+    programAName,
+    programBName,
+    programZeroId,
+    inactiveProgramId,
+    programZeroName,
+    inactiveProgramName,
     studentUserId: userIds[0],
     currentYearCode: `${prefix}-AY`,
   };
@@ -336,6 +362,39 @@ test("default report counts distinct students and separate subject records in th
   assert.equal(response.data.subjectEnrollments, 4);
   assert.equal(response.data.filters.academicYearId, fixture.yearId);
   assert.equal(response.data.filters.semesterId, fixture.semesterOneId);
+  assert.equal(response.data.byProgram[fixture.programZeroName], 0);
+  assert.equal(fixture.inactiveProgramName in response.data.byProgram, false);
+});
+
+test("program distribution includes every active program exactly once in the selected term", async () => {
+  const response = await enrollmentReport({
+    academicYearId: fixture.yearId,
+    semesterId: fixture.semesterOneId,
+    status: "enrolled",
+  });
+  assert.equal(response.status, 200);
+
+  const db = openTestDatabase();
+  let activeProgramNames;
+  try {
+    activeProgramNames = await new Promise((resolve, reject) => {
+      db.all(
+        "SELECT name FROM programs WHERE status = 'active' ORDER BY name",
+        [],
+        (error, rows) => (error ? reject(error) : resolve(rows.map((row) => row.name))),
+      );
+    });
+  } finally {
+    await closeDatabase(db);
+  }
+
+  assert.deepEqual(Object.keys(response.data.byProgram), activeProgramNames);
+  assert.equal(new Set(Object.keys(response.data.byProgram)).size, activeProgramNames.length);
+  assert.equal(response.data.byProgram[fixture.programZeroName], 0);
+  assert.equal(
+    Object.values(response.data.byProgram).reduce((total, count) => total + count, 0),
+    response.data.totalEnrolled,
+  );
 });
 
 test("academic-year and semester filters include only their matching offerings", async () => {
@@ -354,6 +413,8 @@ test("academic-year and semester filters include only their matching offerings",
   assert.equal(bySemester.status, 200);
   assert.equal(bySemester.data.totalEnrolled, 3);
   assert.equal(bySemester.data.subjectEnrollments, 4);
+  assert.equal(bySemester.data.byProgram[fixture.programZeroName], 0);
+  assert.equal(fixture.inactiveProgramName in bySemester.data.byProgram, false);
 
   const mismatchedTerm = await enrollmentReport({
     academicYearId: fixture.yearId,
@@ -378,6 +439,16 @@ test("program and combined filters use the same filtered enrollment set", async 
   assert.equal(combined.status, 200);
   assert.equal(combined.data.totalEnrolled, 2);
   assert.equal(combined.data.subjectEnrollments, 3);
+  assert.equal(combined.data.byProgram[byProgram.data.filters.program], 2);
+
+  const zeroProgram = await enrollmentReport({ programId: fixture.programZeroId });
+  assert.equal(zeroProgram.status, 200);
+  assert.equal(zeroProgram.data.totalEnrolled, 0);
+  assert.equal(zeroProgram.data.subjectEnrollments, 0);
+  assert.deepEqual(zeroProgram.data.byProgram, { [fixture.programZeroName]: 0 });
+
+  const inactiveProgram = await enrollmentReport({ programId: fixture.inactiveProgramId });
+  assert.equal(inactiveProgram.status, 400);
 });
 
 test("status filters include only the selected valid status or all valid statuses", async () => {
@@ -421,7 +492,7 @@ test("current-term default excludes historical enrolled records and empty filter
   assert.equal(empty.status, 200);
   assert.equal(empty.data.totalEnrolled, 0);
   assert.equal(empty.data.subjectEnrollments, 0);
-  assert.deepEqual(empty.data.byProgram, {});
+  assert.deepEqual(empty.data.byProgram, { [fixture.programAName]: 0 });
   assert.deepEqual(empty.data.byYear, {});
   assert.deepEqual(empty.data.bySemester, {});
 });

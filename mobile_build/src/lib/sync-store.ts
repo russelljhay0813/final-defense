@@ -16,7 +16,8 @@ import {
   isPermanentAttendanceSyncError as isPermanentRecordError,
 } from "./attendance-sync-policy";
 import { useToastStore } from "./toast-store";
-import { deleteAuthData } from "./storage";
+import { deleteAuthData, getAuthData, isJwtExpired } from "./storage";
+import { refreshFacultyCache } from "./refresh-faculty-cache";
 
 type SyncOutcome = "synced" | "offline" | "failed" | "nothing-to-sync" | "already-syncing";
 
@@ -29,6 +30,7 @@ interface SyncState {
   retryableFailedCount: number;
   lastSyncAt: number | null;
   isSyncing: boolean;
+  isRetrying: boolean;
   progress: { completed: number; total: number } | null;
   error: string | null;
   init: () => () => void;
@@ -59,6 +61,7 @@ function userFacingSyncError(status: number | undefined, message?: string): stri
 }
 
 let retryTimeout: ReturnType<typeof setTimeout> | null = null;
+let retryInFlight: Promise<SyncOutcome> | null = null;
 
 function clearRetryTimeout() {
   if (retryTimeout) clearTimeout(retryTimeout);
@@ -84,16 +87,31 @@ export const useSyncStore = create<SyncState>((set, get) => ({
   retryableFailedCount: 0,
   lastSyncAt: null,
   isSyncing: false,
+  isRetrying: false,
   progress: null,
   error: null,
 
   init: () => {
     let active = true;
-    const handleNetworkState = async (state: NetInfoState) => {
+    const handleNetworkState = async (state: NetInfoState, forceRosterRefresh = false) => {
       const connected = isConnectedToInternet(state);
+      const wasConnected = get().isConnected;
       set({ isConnected: connected });
       await get().refreshPendingCount();
-      if (connected && active) await get().syncPendingAttendance();
+      if (connected && active) {
+        await get().syncPendingAttendance();
+        if (!forceRosterRefresh && wasConnected) return;
+        try {
+          const auth = await getAuthData();
+          if (!auth || auth.user.role !== "faculty" || isJwtExpired(auth.token)) return;
+          await refreshFacultyCache(auth.user.id);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          const refreshError = `Unable to refresh assigned subjects: ${message}`;
+          set({ error: refreshError });
+          useToastStore.getState().showToast(refreshError, "error");
+        }
+      }
     };
 
     void NetInfo.fetch()
@@ -113,7 +131,7 @@ export const useSyncStore = create<SyncState>((set, get) => ({
     const appStateSubscription = AppState.addEventListener("change", (state) => {
       if (state !== "active") return;
       void NetInfo.fetch()
-        .then(handleNetworkState)
+        .then((networkState) => handleNetworkState(networkState, true))
         .catch((error: unknown) => {
           const message = error instanceof Error ? error.message : String(error);
           set({ error: `Unable to refresh connectivity: ${message}` });
@@ -264,8 +282,19 @@ export const useSyncStore = create<SyncState>((set, get) => ({
 
   retryFailedAttendance: async () => {
     if (get().isSyncing) return "already-syncing";
-    await requeueFailedAttendance();
-    await get().refreshPendingCount();
-    return get().syncPendingAttendance();
+    if (retryInFlight) return retryInFlight;
+    set({ isRetrying: true });
+    const retryPromise = (async () => {
+      await requeueFailedAttendance();
+      await get().refreshPendingCount();
+      return get().syncPendingAttendance();
+    })();
+    retryInFlight = retryPromise;
+    try {
+      return await retryPromise;
+    } finally {
+      set({ isRetrying: false });
+      if (retryInFlight === retryPromise) retryInFlight = null;
+    }
   },
 }));

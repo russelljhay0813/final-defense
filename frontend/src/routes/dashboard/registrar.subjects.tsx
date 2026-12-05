@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useState, useEffect } from "react";
-import { BookOpen, Plus, Search } from "lucide-react";
+import { Fragment, useState, useEffect } from "react";
+import { BookOpen, ChevronDown, ChevronRight, Plus, Search, X } from "lucide-react";
 import { motion } from "framer-motion";
 import { useSubjects, YEAR_LEVELS, SEMESTERS } from "@/lib/subjects-store";
 import {
@@ -31,6 +31,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { RegistrarBreadcrumb } from "@/components/RegistrarBreadcrumb";
 
 export const Route = createFileRoute("/dashboard/registrar/subjects")({
   component: RegistrarSubjects,
@@ -51,6 +52,10 @@ function RegistrarSubjects() {
   const [yearFilter, setYearFilter] = useState("All");
   const [semesterFilter, setSemesterFilter] = useState("All");
   const [facultySearch, setFacultySearch] = useState("");
+  const [subjectSearch, setSubjectSearch] = useState("");
+  const [openSubjects, setOpenSubjects] = useState<Set<string>>(new Set());
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
 
   const [newSubject, setNewSubject] = useState({
     code: "",
@@ -119,8 +124,53 @@ function RegistrarSubjects() {
     const matchProgram = programFilter === "All" || o.programName === programFilter;
     const matchYear = yearFilter === "All" || o.yearLevel === yearFilter;
     const matchSemester = semesterFilter === "All" || o.semesterName === semesterFilter;
-    return matchProgram && matchYear && matchSemester;
+    const query = subjectSearch.trim().toLowerCase();
+    const matchSearch =
+      !query ||
+      `${o.subjectCode || ""} ${o.subjectTitle || ""} ${o.programName || ""} ${o.facultyName || ""}`
+        .toLowerCase()
+        .includes(query);
+    return matchProgram && matchYear && matchSemester && matchSearch;
   });
+
+  const groupedOfferings = filteredOfferings.reduce<Record<string, any[]>>((groups, offering) => {
+    const key = offering.subjectId || `${offering.subjectCode}:${offering.subjectTitle}`;
+    (groups[key] ||= []).push(offering);
+    return groups;
+  }, {});
+  const groupedEntries = Object.entries(groupedOfferings);
+  const totalPages = Math.max(1, Math.ceil(groupedEntries.length / pageSize));
+  const pagedGroups = groupedEntries.slice((page - 1) * pageSize, page * pageSize);
+
+  useEffect(() => {
+    setPage(1);
+  }, [subjectSearch, programFilter, yearFilter, semesterFilter, pageSize]);
+
+  const clearFilters = () => {
+    setProgramFilter("All");
+    setYearFilter("All");
+    setSemesterFilter("All");
+    setSubjectSearch("");
+  };
+
+  const formatSchedule = (schedule?: string) => {
+    if (!schedule || schedule.trim().toUpperCase().startsWith("TBA")) return "Schedule TBA";
+    const timeMatch = schedule.match(
+      /(\d{1,2}):(\d{2})\s*(AM|PM)?\s*[-–]\s*(\d{1,2}):(\d{2})\s*(AM|PM)?/i,
+    );
+    if (!timeMatch) return schedule.replace(/\s+/g, " ").trim();
+    const formatTime = (hour: string, minute: string, meridiem?: string) => {
+      let h = Number(hour);
+      const normalizedMeridiem = meridiem?.toUpperCase() || (h >= 12 ? "PM" : "AM");
+      if (h === 0) h = 12;
+      if (h > 12) h -= 12;
+      return `${h}:${minute} ${normalizedMeridiem}`;
+    };
+    const days = schedule.match(/^(MWF|TTH|[MTWF]{1,5})(?=\s|·)/i)?.[1]?.toUpperCase();
+    const start = formatTime(timeMatch[1], timeMatch[2], timeMatch[3]);
+    const end = formatTime(timeMatch[4], timeMatch[5], timeMatch[6]);
+    return `${days ? `${days} · ` : ""}${start}–${end}`;
+  };
 
   const filteredFaculty = facultyUsers.filter((f) => {
     const q = facultySearch.toLowerCase();
@@ -177,7 +227,8 @@ function RegistrarSubjects() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <RegistrarBreadcrumb current="Subject Offerings" />
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="font-heading text-xl font-bold text-foreground">Subject Offerings</h1>
           <p className="text-sm text-muted-foreground">
@@ -191,6 +242,25 @@ function RegistrarSubjects() {
 
       {/* Filters */}
       <div className="flex flex-wrap items-center gap-3">
+        <div className="relative w-full sm:w-64">
+          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            value={subjectSearch}
+            onChange={(event) => setSubjectSearch(event.target.value)}
+            placeholder="Search code, title, program..."
+            className="pl-9 pr-9"
+          />
+          {subjectSearch && (
+            <button
+              type="button"
+              onClick={() => setSubjectSearch("")}
+              className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-foreground"
+              aria-label="Clear search"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
         <Select value={programFilter} onValueChange={setProgramFilter}>
           <SelectTrigger className="w-48">
             <SelectValue placeholder="Filter by Program" />
@@ -232,57 +302,159 @@ function RegistrarSubjects() {
             ))}
           </SelectContent>
         </Select>
+        {(programFilter !== "All" ||
+          yearFilter !== "All" ||
+          semesterFilter !== "All" ||
+          subjectSearch) && (
+          <Button variant="outline" size="sm" onClick={clearFilters}>
+            Clear Filters
+          </Button>
+        )}
       </div>
 
-      <div className="rounded-xl border bg-card shadow-sm overflow-hidden">
-        <table className="w-full text-sm">
+      <div className="overflow-x-auto rounded-xl border bg-card shadow-sm">
+        <table className="w-full min-w-[900px] text-sm">
           <thead>
             <tr className="border-b bg-muted/50">
               <th className="px-4 py-3 text-left font-medium text-muted-foreground">Code</th>
               <th className="px-4 py-3 text-left font-medium text-muted-foreground">Title</th>
-              <th className="px-4 py-3 text-left font-medium text-muted-foreground">Program</th>
-              <th className="px-4 py-3 text-left font-medium text-muted-foreground">Year</th>
-              <th className="px-4 py-3 text-left font-medium text-muted-foreground">Semester</th>
               <th className="px-4 py-3 text-left font-medium text-muted-foreground">Units</th>
-              <th className="px-4 py-3 text-left font-medium text-muted-foreground">Schedule</th>
-              <th className="px-4 py-3 text-left font-medium text-muted-foreground">Room</th>
-              <th className="px-4 py-3 text-left font-medium text-muted-foreground">
-                Assigned Faculty
-              </th>
+              <th className="px-4 py-3 text-left font-medium text-muted-foreground">Offerings</th>
             </tr>
           </thead>
           <tbody>
-            {filteredOfferings.map((o, i) => (
-              <motion.tr
-                key={o.id}
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                transition={{ delay: i * 0.04 }}
-                className="border-b last:border-0 hover:bg-muted/30 transition-colors"
-              >
-                <td className="px-4 py-3 font-mono text-xs text-foreground font-medium">
-                  {o.subjectCode}
-                </td>
-                <td className="px-4 py-3 text-foreground">{o.subjectTitle}</td>
-                <td className="px-4 py-3 text-muted-foreground">{o.programName || "—"}</td>
-                <td className="px-4 py-3 text-muted-foreground">{o.yearLevel || "—"}</td>
-                <td className="px-4 py-3 text-muted-foreground">{o.semesterName || "—"}</td>
-                <td className="px-4 py-3 text-muted-foreground">{o.units}</td>
-                <td className="px-4 py-3 text-muted-foreground">{o.schedule}</td>
-                <td className="px-4 py-3 text-muted-foreground">{o.room}</td>
-                <td className="px-4 py-3 text-muted-foreground">{o.facultyName || "Unassigned"}</td>
-              </motion.tr>
-            ))}
-            {filteredOfferings.length === 0 && (
+            {pagedGroups.map(([subjectKey, subjectOfferings], i) => {
+              const subject = subjectOfferings[0];
+              const isOpen = openSubjects.has(subjectKey);
+              return (
+                <Fragment key={subjectKey}>
+                  <motion.tr
+                    key={subjectKey}
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    transition={{ delay: i * 0.04 }}
+                    className="border-b hover:bg-muted/30"
+                  >
+                    <td className="px-4 py-3 font-mono text-xs font-medium text-foreground">
+                      {subject.subjectCode}
+                    </td>
+                    <td className="px-4 py-3 font-medium text-foreground">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOpenSubjects((current) => {
+                            const next = new Set(current);
+                            if (next.has(subjectKey)) {
+                              next.delete(subjectKey);
+                            } else {
+                              next.add(subjectKey);
+                            }
+                            return next;
+                          })
+                        }
+                        className="flex items-center gap-2 text-left"
+                      >
+                        {isOpen ? (
+                          <ChevronDown className="h-4 w-4" />
+                        ) : (
+                          <ChevronRight className="h-4 w-4" />
+                        )}
+                        {subject.subjectTitle}
+                      </button>
+                    </td>
+                    <td className="px-4 py-3 text-muted-foreground">{subject.units}</td>
+                    <td className="px-4 py-3 text-muted-foreground">
+                      {subjectOfferings.length}{" "}
+                      {subjectOfferings.length === 1 ? "offering" : "offerings"}
+                    </td>
+                  </motion.tr>
+                  {isOpen &&
+                    subjectOfferings.map((o) => (
+                      <tr key={o.id} className="border-b bg-muted/20 last:border-0">
+                        <td className="px-4 py-3" />
+                        <td className="px-4 py-3" colSpan={3}>
+                          <div className="grid gap-2 text-xs text-muted-foreground md:grid-cols-2 xl:grid-cols-5">
+                            <span>
+                              <strong className="text-foreground">Program:</strong>{" "}
+                              {o.programName || "—"}
+                            </span>
+                            <span>
+                              <strong className="text-foreground">Year:</strong>{" "}
+                              {o.yearLevel || "—"}
+                            </span>
+                            <span>
+                              <strong className="text-foreground">Semester:</strong>{" "}
+                              {o.semesterName || "—"}
+                            </span>
+                            <span>
+                              <strong className="text-foreground">Faculty:</strong>{" "}
+                              {o.facultyName || "Unassigned"}
+                            </span>
+                            <span>
+                              <strong className="text-foreground">Schedule:</strong>{" "}
+                              {formatSchedule(o.schedule)}
+                            </span>
+                            <span>
+                              <strong className="text-foreground">Room:</strong> {o.room || "TBA"}
+                            </span>
+                            <span>
+                              <strong className="text-foreground">Section:</strong>{" "}
+                              {o.sectionName || "—"}
+                            </span>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                </Fragment>
+              );
+            })}
+            {groupedEntries.length === 0 && (
               <tr>
-                <td colSpan={9} className="px-4 py-8 text-center text-muted-foreground">
-                  No subject offerings found
+                <td colSpan={4} className="px-4 py-10 text-center text-muted-foreground">
+                  {offerings.length === 0
+                    ? "No subject offerings are available."
+                    : "No offerings match the current search and filters."}
                 </td>
               </tr>
             )}
           </tbody>
         </table>
       </div>
+      {groupedEntries.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs text-muted-foreground">
+            Page {page} of {totalPages} · {groupedEntries.length} subject groups
+          </p>
+          <div className="flex items-center gap-2">
+            <Select value={String(pageSize)} onValueChange={(value) => setPageSize(Number(value))}>
+              <SelectTrigger className="w-24">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="10">10 / page</SelectItem>
+                <SelectItem value="25">25 / page</SelectItem>
+                <SelectItem value="50">50 / page</SelectItem>
+              </SelectContent>
+            </Select>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={page <= 1}
+              onClick={() => setPage((p) => p - 1)}
+            >
+              Previous
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={page >= totalPages}
+              onClick={() => setPage((p) => p + 1)}
+            >
+              Next
+            </Button>
+          </div>
+        </div>
+      )}
 
       <Dialog open={showCreateModal} onOpenChange={setShowCreateModal}>
         <DialogContent className="sm:max-w-lg">

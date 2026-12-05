@@ -5,7 +5,7 @@ import { motion } from "framer-motion";
 import { useAuth } from "@/lib/auth-context";
 import { useMemo, useEffect, useState, useCallback } from "react";
 import {
-  fetchSubjectOfferings,
+  fetchFacultyOfferings,
   type SubjectOffering,
   fetchEnrollments,
   fetchGrades,
@@ -79,8 +79,8 @@ function FacultyDashboard() {
   const loadFacultyData = useCallback(async () => {
     if (!user?.id) return;
     const results = await Promise.allSettled([
-      fetchSubjectOfferings({ facultyId: user.facultyId || user.id }),
-      fetchEnrollments(),
+      fetchFacultyOfferings(),
+      fetchEnrollments({ status: "enrolled" }),
       fetchGrades(),
       fetchNotifications(user.id),
       fetchAnnouncements(),

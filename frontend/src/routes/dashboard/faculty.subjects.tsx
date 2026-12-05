@@ -1,33 +1,28 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { motion } from "framer-motion";
 import { BookOpen, Users, Calendar, MapPin, GraduationCap } from "lucide-react";
-import { useAuth } from "@/lib/auth-context";
 import { useEffect, useState, useCallback } from "react";
-import { fetchSubjectOfferings, type SubjectOffering } from "@/lib/api";
-import { fetchEnrollments } from "@/lib/api";
+import { fetchFacultyOfferings, fetchEnrollments, type SubjectOffering } from "@/lib/api";
 
 export const Route = createFileRoute("/dashboard/faculty/subjects")({
   component: FacultyMySubjects,
 });
 
 function FacultyMySubjects() {
-  const { user } = useAuth();
   const [facultyOfferings, setFacultyOfferings] = useState<SubjectOffering[]>([]);
   const [enrollments, setEnrollments] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
   const loadFacultyOfferings = useCallback(async () => {
-    if (!user?.id) return;
     setLoading(true);
     try {
-      const allOfferings = await fetchSubjectOfferings();
-      setFacultyOfferings(allOfferings.filter((o) => o.facultyId === (user.facultyId || user.id)));
+      setFacultyOfferings(await fetchFacultyOfferings());
     } catch {
       setFacultyOfferings([]);
     } finally {
       setLoading(false);
     }
-  }, [user?.id]);
+  }, []);
 
   useEffect(() => {
     loadFacultyOfferings();
@@ -36,7 +31,7 @@ function FacultyMySubjects() {
   useEffect(() => {
     const loadEnrollments = async () => {
       try {
-        const allEnrollments = await fetchEnrollments();
+        const allEnrollments = await fetchEnrollments({ status: "enrolled" });
         setEnrollments(allEnrollments);
       } catch {
         setEnrollments([]);

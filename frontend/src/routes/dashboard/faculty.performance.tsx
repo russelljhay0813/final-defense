@@ -1,31 +1,31 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { motion } from "framer-motion";
 import { BarChart3, TrendingUp, TrendingDown, Users, BookOpen, AlertCircle } from "lucide-react";
-import { useAuth } from "@/lib/auth-context";
 import { useEffect, useState, useCallback, useMemo } from "react";
-import { fetchSubjectOfferings, type SubjectOffering } from "@/lib/api";
-import { fetchEnrollments, fetchStudents, fetchGrades } from "@/lib/api";
+import {
+  fetchFacultyOfferingStudents,
+  fetchFacultyOfferings,
+  fetchGrades,
+  type SubjectOffering,
+} from "@/lib/api";
 
 export const Route = createFileRoute("/dashboard/faculty/performance")({
   component: FacultyPerformance,
 });
 
 function FacultyPerformance() {
-  const { user } = useAuth();
   const [facultyOfferings, setFacultyOfferings] = useState<SubjectOffering[]>([]);
   const [selectedOfferingId, setSelectedOfferingId] = useState<string>("");
   const [grades, setGrades] = useState<any[]>([]);
   const [students, setStudents] = useState<any[]>([]);
 
   const loadFacultyOfferings = useCallback(async () => {
-    if (!user?.id) return;
     try {
-      const allOfferings = await fetchSubjectOfferings();
-      setFacultyOfferings(allOfferings.filter((o) => o.facultyId === (user.facultyId || user.id)));
+      setFacultyOfferings(await fetchFacultyOfferings());
     } catch {
       setFacultyOfferings([]);
     }
-  }, [user?.id]);
+  }, []);
 
   useEffect(() => {
     loadFacultyOfferings();
@@ -43,10 +43,7 @@ function FacultyPerformance() {
         const allGrades = await fetchGrades({ offeringId: selectedOfferingId });
         setGrades(allGrades.filter((g) => g.type === "overall"));
 
-        const enrollments = await fetchEnrollments({ offeringId: selectedOfferingId });
-        const studentIds = enrollments.map((e) => e.studentId);
-        const allStudents = await fetchStudents();
-        setStudents(allStudents.filter((s) => studentIds.includes(s.id)));
+        setStudents(await fetchFacultyOfferingStudents(selectedOfferingId));
       } catch {
         setGrades([]);
         setStudents([]);

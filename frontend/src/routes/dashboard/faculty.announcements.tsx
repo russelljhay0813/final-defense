@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { Megaphone, Plus, X, Search, Calendar as CalendarIcon, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/lib/auth-context";
-import { fetchSubjectOfferings, type SubjectOffering } from "@/lib/api";
+import { fetchFacultyOfferings, type SubjectOffering } from "@/lib/api";
 
 export const Route = createFileRoute("/dashboard/faculty/announcements")({
   component: FacultyAnnouncements,
@@ -39,8 +39,7 @@ function FacultyAnnouncements() {
   const loadFacultyOfferings = useCallback(async () => {
     if (!user?.id) return;
     try {
-      const allOfferings = await fetchSubjectOfferings();
-      setFacultyOfferings(allOfferings.filter((o) => o.facultyId === (user.facultyId || user.id)));
+      setFacultyOfferings(await fetchFacultyOfferings());
     } catch {
       setFacultyOfferings([]);
     }

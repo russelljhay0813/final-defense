@@ -5,18 +5,12 @@ import { useRouter } from "expo-router";
 import { getAuthData, type AuthData } from "../lib/storage";
 import {
   getTodayOfferings,
+  getCachedOfferingRosterStudentCount,
+  getOfferingRosterCacheInfo,
   getTotalStudentsForFaculty,
-  replaceFacultyAssignmentCache,
-  replaceOfferingRosterCache,
-  upsertServerAttendance,
-  upsertStudents,
   type OfferingRecord,
 } from "../lib/db";
-import {
-  fetchAttendanceHistory,
-  fetchFacultyOfferings,
-  fetchOfferingStudents,
-} from "../lib/api";
+import { refreshFacultyCache } from "../lib/refresh-faculty-cache";
 import { colors, MobileShell, SectionLabel } from "../components/MobileShell";
 import { useSyncStore } from "../lib/sync-store";
 import { useToastStore } from "../lib/toast-store";
@@ -29,10 +23,12 @@ function visibleDetail(value?: string | null): boolean {
   return Boolean(value?.trim() && !/^(tba|to be announced|n\/a)$/i.test(value.trim()));
 }
 
+type DashboardOffering = OfferingRecord & { rosterLoaded: boolean };
+
 export default function DashboardScreen() {
   const router = useRouter();
   const [profile, setProfile] = useState<AuthData["user"] | null>(null);
-  const [offerings, setOfferings] = useState<OfferingRecord[]>([]);
+  const [offerings, setOfferings] = useState<DashboardOffering[]>([]);
   const [studentCount, setStudentCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -47,7 +43,22 @@ export default function DashboardScreen() {
       getTodayOfferings(auth.user.id),
       getTotalStudentsForFaculty(auth.user.id),
     ]);
-    setOfferings(cachedOfferings);
+    const offeringsWithVerifiedRosterCounts = await Promise.all(
+      cachedOfferings.map(async (offering) => {
+        const [cacheInfo, cachedCount] = await Promise.all([
+          getOfferingRosterCacheInfo(offering.id),
+          getCachedOfferingRosterStudentCount(offering.id),
+        ]);
+        return {
+          ...offering,
+          enrolledStudentCount:
+            cacheInfo?.studentCount ??
+            (cachedCount > 0 ? cachedCount : offering.enrolledStudentCount ?? 0),
+          rosterLoaded: cacheInfo !== null,
+        };
+      }),
+    );
+    setOfferings(offeringsWithVerifiedRosterCounts);
     setStudentCount(cachedStudentCount);
   }, []);
 
@@ -67,31 +78,7 @@ export default function DashboardScreen() {
       const facultyId = auth?.user?.id;
       if (!facultyId) return;
       if (sync.isConnected) {
-        const latestOfferings = await fetchFacultyOfferings();
-        await replaceFacultyAssignmentCache(
-          facultyId,
-          latestOfferings.map((offering) => ({ ...offering, facultyId })),
-        );
-        for (const offering of latestOfferings) {
-          const students = await fetchOfferingStudents(offering.id);
-          await upsertStudents(
-            students.map((student) => ({
-              id: student.id,
-              studentId: student.studentId,
-              firstName: student.firstName,
-              lastName: student.lastName,
-              program: student.program ?? null,
-              yearLevel: student.yearLevel ?? null,
-              semester: student.semester ?? null,
-              academicYear: student.academicYear ?? null,
-            })),
-          );
-          await replaceOfferingRosterCache(
-            offering.id,
-            students.map((student) => student.studentId),
-          );
-          await upsertServerAttendance(await fetchAttendanceHistory(offering.id));
-        }
+        await refreshFacultyCache(facultyId);
       } else {
         showToast("Offline: showing saved subjects and attendance. Nothing was removed.", "info");
       }
@@ -106,6 +93,24 @@ export default function DashboardScreen() {
   }, [loadCachedDashboard, showToast, sync]);
 
   const pendingOnly = Math.max(sync.pendingCount - sync.syncingCount, 0);
+
+  const retrySync = async () => {
+    try {
+      const outcome = await sync.retryFailedAttendance();
+      if (outcome === "synced") {
+        showToast("Retryable attendance records synchronized successfully.", "success");
+      } else if (outcome === "offline") {
+        showToast("Reconnect to the internet before retrying attendance sync.", "info");
+      } else if (outcome === "nothing-to-sync") {
+        showToast("There are no retryable attendance records.", "info");
+      } else if (outcome === "already-syncing") {
+        showToast("Attendance synchronization is already in progress.", "info");
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      showToast(`Unable to retry attendance synchronization: ${message}`, "error");
+    }
+  };
 
   return (
     <MobileShell
@@ -185,9 +190,9 @@ export default function DashboardScreen() {
                 mode="contained"
                 compact
                 buttonColor={colors.teal}
-                onPress={() => void sync.retryFailedAttendance()}
-                loading={sync.isSyncing}
-                disabled={sync.isSyncing || !sync.isConnected}
+                onPress={() => void retrySync()}
+                loading={sync.isSyncing || sync.isRetrying}
+                disabled={sync.isSyncing || sync.isRetrying || !sync.isConnected}
                 style={styles.retry}
               >
                 Retry Sync
@@ -211,6 +216,9 @@ export default function DashboardScreen() {
           <View style={styles.list}>
             {offerings.map((item) => {
               const details = [item.sectionName, item.schedule, item.room].filter(visibleDetail);
+              const enrolledCount = item.enrolledStudentCount ?? 0;
+              const hasStudents = enrolledCount > 0;
+              const hasVerifiedEmptyRoster = item.rosterLoaded && !hasStudents;
               return (
                 <Card key={item.id} style={styles.classCard}>
                   <Card.Content>
@@ -225,18 +233,36 @@ export default function DashboardScreen() {
                         ) : null}
                       </View>
                     </View>
-                    <View style={styles.details}>
-                      <Text style={styles.caption}>
-                        {studentLabel(item.enrolledStudentCount ?? 0)}
+                    {hasVerifiedEmptyRoster ? (
+                      <Text style={styles.emptyRoster}>
+                        No students enrolled in this section yet.
                       </Text>
-                    </View>
-                    <Button
-                      mode="contained"
-                      buttonColor={colors.teal}
-                      onPress={() => router.push(`/attendance/${item.id}`)}
-                    >
-                      Take attendance
-                    </Button>
+                    ) : (
+                      <View style={styles.details}>
+                        <Text style={styles.caption}>
+                          {hasStudents ? studentLabel(enrolledCount) : "Roster not loaded on this device."}
+                        </Text>
+                      </View>
+                    )}
+                    {hasStudents ? (
+                      <Button
+                        mode="contained"
+                        buttonColor={colors.teal}
+                        onPress={() => router.push(`/attendance/${item.id}`)}
+                        accessibilityLabel={`Take attendance for ${item.subjectCode}`}
+                      >
+                        Take attendance
+                      </Button>
+                    ) : !item.rosterLoaded ? (
+                      <Button
+                        mode="outlined"
+                        textColor={colors.teal}
+                        onPress={() => router.push(`/attendance/${item.id}`)}
+                        accessibilityLabel={`Open roster for ${item.subjectCode}`}
+                      >
+                        Open roster
+                      </Button>
+                    ) : null}
                   </Card.Content>
                 </Card>
               );
@@ -327,4 +353,11 @@ const styles = StyleSheet.create({
   list: { gap: 12, paddingBottom: 20 },
   classCard: { borderRadius: 14, backgroundColor: colors.white },
   empty: { borderRadius: 14, backgroundColor: colors.white },
+  emptyRoster: {
+    color: colors.ink,
+    fontSize: 14,
+    fontWeight: "600",
+    textAlign: "center",
+    paddingVertical: 16,
+  },
 });

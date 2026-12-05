@@ -135,6 +135,25 @@ export async function fetchSubjectOfferings(filters?: {
   return requestAllPages<SubjectOffering>("/api/subject-offerings", params);
 }
 
+export async function fetchFacultyOfferings(): Promise<SubjectOffering[]> {
+  return request<SubjectOffering[]>("/api/faculty/offerings");
+}
+
+export interface FacultyRosterStudent {
+  id: string;
+  studentId: string;
+  firstName: string;
+  lastName: string;
+}
+
+export async function fetchFacultyOfferingStudents(
+  offeringId: string,
+): Promise<FacultyRosterStudent[]> {
+  return request<FacultyRosterStudent[]>(
+    `/api/faculty/subjects/${encodeURIComponent(offeringId)}/students`,
+  );
+}
+
 export async function createSubjectOffering(offering: {
   subjectId: string;
   academicYearId: string;

@@ -1,6 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { Plus, Pencil, Trash2, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Plus, Pencil, Trash2, X } from "lucide-react";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { RegistrarBreadcrumb } from "@/components/RegistrarBreadcrumb";
 import { motion } from "framer-motion";
 import {
   fetchAcademicStructure,
@@ -58,6 +60,7 @@ function RegistrarCurriculum() {
     subjectTitle: "",
     units: 3,
   });
+  const [openSemesters, setOpenSemesters] = useState<Set<string>>(new Set());
 
   const loadPrograms = async () => {
     try {
@@ -190,7 +193,8 @@ function RegistrarCurriculum() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <RegistrarBreadcrumb current="Programs & Curriculum" />
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="font-heading text-xl font-bold text-foreground">Programs & Curriculum</h1>
           <p className="text-sm text-muted-foreground">
@@ -249,13 +253,46 @@ function RegistrarCurriculum() {
                           const semesterSubjects = programCurriculum.filter(
                             (c) => c.yearLevel === year && c.semester === sem,
                           );
+                          const semesterKey = `${program.id}:${year}:${sem}`;
+                          const isOpen =
+                            openSemesters.has(semesterKey) ||
+                            (semesterSubjects.length > 0 &&
+                              !openSemesters.has(`closed:${semesterKey}`));
                           return (
-                            <div key={sem} className="ml-4">
-                              <div className="flex items-center justify-between">
-                                <p className="text-xs font-medium text-muted-foreground mb-1">
-                                  {sem}
-                                </p>
-                                <button
+                            <Collapsible
+                              key={sem}
+                              open={isOpen}
+                              onOpenChange={(open) =>
+                                setOpenSemesters((current) => {
+                                  const next = new Set(current);
+                                  if (open) {
+                                    next.add(semesterKey);
+                                    next.delete(`closed:${semesterKey}`);
+                                  } else {
+                                    next.delete(semesterKey);
+                                    next.add(`closed:${semesterKey}`);
+                                  }
+                                  return next;
+                                })
+                              }
+                              className="ml-4 rounded-lg border border-border/70 px-3"
+                            >
+                              <div className="flex items-center justify-between gap-2 py-2">
+                                <CollapsibleTrigger className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs font-medium text-muted-foreground">
+                                  {isOpen ? (
+                                    <ChevronDown className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <ChevronRight className="h-3.5 w-3.5" />
+                                  )}
+                                  <span>{sem}</span>
+                                  <span className="rounded-full bg-muted px-2 py-0.5">
+                                    {semesterSubjects.length}{" "}
+                                    {semesterSubjects.length === 1 ? "subject" : "subjects"}
+                                  </span>
+                                </CollapsibleTrigger>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
                                   onClick={() => {
                                     setSelectedProgram(program);
                                     setSubjectForm({
@@ -265,41 +302,44 @@ function RegistrarCurriculum() {
                                     });
                                     setShowSubjectModal(true);
                                   }}
-                                  className="text-xs text-accent hover:underline"
                                 >
-                                  + Add Subject
-                                </button>
+                                  <Plus className="h-3.5 w-3.5" /> Add Subject
+                                </Button>
                               </div>
-                              {semesterSubjects.length === 0 ? (
-                                <p className="text-xs text-muted-foreground">No subjects defined</p>
-                              ) : (
-                                <div className="flex flex-wrap gap-2">
-                                  {semesterSubjects.map((subj) => (
-                                    <div
-                                      key={subj.id}
-                                      className="inline-flex items-center gap-2 rounded-lg bg-muted/50 px-3 py-1.5 text-xs"
-                                    >
-                                      <span className="text-foreground font-medium">
-                                        {subj.subjectCode}
-                                      </span>
-                                      <span className="text-muted-foreground">
-                                        {subj.subjectTitle}
-                                      </span>
-                                      <span className="text-muted-foreground">
-                                        ({subj.units} units)
-                                      </span>
-                                      <button
-                                        onClick={() => handleRemoveSubject(subj.id)}
-                                        className="text-destructive hover:text-destructive/80"
-                                        aria-label={`Remove ${subj.subjectCode} from curriculum`}
+                              <CollapsibleContent className="pb-3">
+                                {semesterSubjects.length === 0 ? (
+                                  <p className="rounded-md bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+                                    No subjects assigned to this semester.
+                                  </p>
+                                ) : (
+                                  <div className="flex flex-wrap gap-2">
+                                    {semesterSubjects.map((subj) => (
+                                      <div
+                                        key={subj.id}
+                                        className="inline-flex items-center gap-2 rounded-lg bg-muted/50 px-3 py-1.5 text-xs"
                                       >
-                                        <X className="h-3 w-3" />
-                                      </button>
-                                    </div>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
+                                        <span className="text-foreground font-medium">
+                                          {subj.subjectCode}
+                                        </span>
+                                        <span className="text-muted-foreground">
+                                          {subj.subjectTitle}
+                                        </span>
+                                        <span className="text-muted-foreground">
+                                          ({subj.units} units)
+                                        </span>
+                                        <button
+                                          onClick={() => handleRemoveSubject(subj.id)}
+                                          className="text-destructive hover:text-destructive/80"
+                                          aria-label={`Remove ${subj.subjectCode} from curriculum`}
+                                        >
+                                          <X className="h-3 w-3" />
+                                        </button>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </CollapsibleContent>
+                            </Collapsible>
                           );
                         })}
                       </div>

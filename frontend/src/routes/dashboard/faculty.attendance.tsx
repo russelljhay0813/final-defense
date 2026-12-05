@@ -4,15 +4,13 @@ import { motion } from "framer-motion";
 import { UserCheck, CheckCircle2, XCircle, Clock, AlertCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
-import { useAuth } from "@/lib/auth-context";
 import {
-  fetchSubjectOfferings,
-  fetchStudents,
-  fetchEnrollments,
+  fetchFacultyOfferings,
+  fetchFacultyOfferingStudents,
   fetchAttendanceRecords,
   saveAttendanceRecord,
+  type FacultyRosterStudent,
   type SubjectOffering,
-  type StudentRegistration,
 } from "@/lib/api";
 
 export const Route = createFileRoute("/dashboard/faculty/attendance")({
@@ -21,12 +19,11 @@ export const Route = createFileRoute("/dashboard/faculty/attendance")({
 
 type AttendanceStatus = "present" | "absent" | "late" | "excused";
 
-type StudentWithAttendance = Omit<StudentRegistration, "status"> & {
+type StudentWithAttendance = FacultyRosterStudent & {
   status: AttendanceStatus;
 };
 
 function FacultyAttendance() {
-  const { user } = useAuth();
   const [facultyOfferings, setFacultyOfferings] = useState<SubjectOffering[]>([]);
   const [selectedOfferingId, setSelectedOfferingId] = useState<string | null>(null);
   const [students, setStudents] = useState<StudentWithAttendance[]>([]);
@@ -35,14 +32,12 @@ function FacultyAttendance() {
   const [loading, setLoading] = useState(false);
 
   const loadFacultyOfferings = useCallback(async () => {
-    if (!user?.id) return;
     try {
-      const allOfferings = await fetchSubjectOfferings();
-      setFacultyOfferings(allOfferings.filter((o) => o.facultyId === (user.facultyId || user.id)));
+      setFacultyOfferings(await fetchFacultyOfferings());
     } catch {
       setFacultyOfferings([]);
     }
-  }, [user?.id]);
+  }, []);
 
   useEffect(() => {
     loadFacultyOfferings();
@@ -56,11 +51,7 @@ function FacultyAttendance() {
 
     try {
       setLoading(true);
-      // Fetch enrollments for this offering
-      const enrollments = await fetchEnrollments({ offeringId: selectedOfferingId });
-      const studentIds = enrollments.map((e) => e.studentId);
-      const allStudents = await fetchStudents();
-      const offeringStudents = allStudents.filter((s) => studentIds.includes(s.id));
+      const offeringStudents = await fetchFacultyOfferingStudents(selectedOfferingId);
       setStudents(offeringStudents.map((s) => ({ ...s, status: "present" })));
     } catch {
       setStudents([]);
@@ -99,16 +90,16 @@ function FacultyAttendance() {
   }, [loadAttendance]);
 
   const markStudent = useCallback(
-    async (studentId: string, status: AttendanceStatus) => {
+    async (student: FacultyRosterStudent, status: AttendanceStatus) => {
       if (!selectedOfferingId || !selectedDate) return;
       try {
         await saveAttendanceRecord({
-          studentId,
+          studentId: student.studentId,
           offeringId: selectedOfferingId,
           date: selectedDate,
           status,
         });
-        setAttendanceMap((prev) => ({ ...prev, [studentId]: status }));
+        setAttendanceMap((prev) => ({ ...prev, [student.id]: status }));
         toast.success(`Attendance marked as ${status}`);
       } catch {
         toast.error("Failed to mark attendance");
@@ -242,7 +233,7 @@ function FacultyAttendance() {
                     <div className="flex items-center gap-1">
                       {(["present", "late", "absent", "excused"] as const).map((s) => {
                         const isActive = student.status === s;
-                        const icon =
+                        const StatusIcon =
                           s === "present"
                             ? CheckCircle2
                             : s === "late"
@@ -255,11 +246,11 @@ function FacultyAttendance() {
                             key={s}
                             size="icon"
                             variant={isActive ? "default" : "outline"}
-                            onClick={() => markStudent(student.id, s)}
+                            onClick={() => markStudent(student, s)}
                             className={`h-7 w-7 ${isActive ? "" : "opacity-60 hover:opacity-100"}`}
                             aria-label={s}
                           >
-                            {icon({ className: "h-3.5 w-3.5" })}
+                            <StatusIcon className="h-3.5 w-3.5" />
                           </Button>
                         );
                       })}
