@@ -1,4 +1,6 @@
+# ==========================================
 # Logs
+# ==========================================
 logs
 *.log
 npm-debug.log*
@@ -7,27 +9,76 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
+# ==========================================
+# Dependencies & Environments
+# ==========================================
 node_modules
 .venv/
 .expo/
+dist
+dist-ssr
+web-build/
+expo-env.d.ts
+*.local
+
+# ==========================================
+# Native / React Native / Expo
+# ==========================================
+# Android (This fixes your 10,000 files issue)
+.android/
+*.apk
+*.aab
+*.keystore
+!debug.keystore
+
+# iOS
+.ios/
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.orig.*
+*.jks
+
+# Java/Android Build artifacts
+build/
+*.hprof
+
+# ==========================================
+# Metro Bundler
+# ==========================================
+.metro-health-check*
+
+# ==========================================
+# Binaries & Databases
+# ==========================================
 *.exe
 *.msi
-*.apk
 *.db
 *.sqlite
 *.sqlite3
 !database/*.db
-dist
-dist-ssr
+
+# ==========================================
+# Testing
+# ==========================================
 test-results/
 playwright-report/
+
+# ==========================================
+# Deployment & Frameworks (Vercel, Cloudflare, Vinxi, Tanstack)
+# ==========================================
 .output
 .vercel/
 .vinxi
 .tanstack/**
 .nitro
-*.local
+.wrangler/
+.dev.vars
 
+# ==========================================
+# Environment Variables (Keeping your strict rules)
+# ==========================================
 .env
 .env.*
 !.env.example
@@ -38,11 +89,9 @@ mobile_build/.env
 mobile_build/.env.*
 !mobile_build/.env.example
 
-# Wrangler / Cloudflare
-.wrangler/
-.dev.vars
-
+# ==========================================
 # Editor directories and files
+# ==========================================
 .vscode/*
 !.vscode/extensions.json
 .idea
