@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
-import { mkdtemp, rm } from "node:fs/promises";
+import { access, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -146,6 +146,71 @@ async function recordCounts() {
   return counts;
 }
 
+async function createAssignedOffering(faculty, suffix) {
+  const db = openTestDatabase();
+  const academicYear = await dbGet(db, "SELECT id FROM academicYears LIMIT 1");
+  const semester = await dbGet(db, "SELECT id FROM semesters WHERE academicYearId = ? LIMIT 1", [
+    academicYear.id,
+  ]);
+  const program = await dbGet(db, "SELECT id FROM programs LIMIT 1");
+  const curriculum = await dbGet(
+    db,
+    "SELECT yearLevel FROM curriculum WHERE programId = ? LIMIT 1",
+    [program.id],
+  );
+  const subject = await dbGet(db, "SELECT id FROM subjects LIMIT 1");
+  const facultyRow = await dbGet(db, "SELECT id FROM faculty WHERE userId = ?", [faculty.id]);
+  assert.ok(
+    academicYear && semester && program && curriculum && subject && facultyRow,
+    "fresh test database should contain valid academic relationships",
+  );
+  const id = crypto.randomUUID();
+  const sectionId = crypto.randomUUID();
+  const fixtureSuffix = crypto.randomUUID().slice(0, 8).toUpperCase();
+  await dbRun(
+    db,
+    `INSERT INTO sections (id, code, name, programId, yearLevel, semesterId, academicYearId, status, createdAt)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
+    [
+      sectionId,
+      `SEC-RBAC-${suffix}-${fixtureSuffix}`,
+      `RBAC Test ${suffix} ${fixtureSuffix}`,
+      program.id,
+      curriculum.yearLevel,
+      semester.id,
+      academicYear.id,
+      Date.now(),
+    ],
+  );
+  await dbRun(
+    db,
+    `INSERT INTO subjectOfferings (id, subjectId, academicYearId, semesterId, sectionId, facultyId, status, createdAt)
+     VALUES (?, ?, ?, ?, ?, ?, 'active', ?)`,
+    [id, subject.id, academicYear.id, semester.id, sectionId, facultyRow.id, Date.now()],
+  );
+  await closeDatabase(db);
+  return id;
+}
+
+async function databaseSnapshot() {
+  const db = openTestDatabase();
+  try {
+    const tables = await dbAll(
+      db,
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+    );
+    const snapshot = {};
+    for (const { name } of tables) {
+      const quotedName = `"${name.replace(/"/g, '""')}"`;
+      const rows = await dbAll(db, `SELECT * FROM ${quotedName}`);
+      snapshot[name] = rows.map((row) => JSON.stringify(row)).sort();
+    }
+    return snapshot;
+  } finally {
+    await closeDatabase(db);
+  }
+}
+
 before(async () => {
   tempDir = await mkdtemp(path.join(os.tmpdir(), "piat-security-regression-"));
   databasePath = path.join(tempDir, "security-test.db");
@@ -178,7 +243,12 @@ after(async () => {
       new Promise((resolve) => setTimeout(resolve, 5000)),
     ]);
   }
-  if (tempDir) await rm(tempDir, { recursive: true, force: true });
+  if (tempDir) {
+    await rm(tempDir, { recursive: true, force: true });
+    await assert.rejects(access(tempDir), { code: "ENOENT" });
+    console.log(`Disposable test database: ${databasePath}`);
+    console.log(`Disposable test database cleanup: confirmed (${tempDir} removed)`);
+  }
 });
 
 test("sensitive role and resource boundaries reject unauthorized access without mutation", async () => {
@@ -482,6 +552,161 @@ test("sensitive role and resource boundaries reject unauthorized access without 
     "lastName",
     "studentId",
   ]);
+  assert.deepEqual(
+    roster.data.map((student) => student.studentId),
+    [studentA.studentId],
+  );
+  const facultyOfferings = await request(
+    "GET",
+    "/api/faculty/offerings",
+    undefined,
+    facultyALogin.data.token,
+  );
+  assert.equal(facultyOfferings.status, 200);
+  assert.equal(
+    facultyOfferings.data.find((item) => item.id === offerings[0].id).enrolledStudentCount,
+    1,
+  );
+
+  const attendancePayload = {
+    localId: "attendance-regression-local-id",
+    studentId: studentA.studentId,
+    subjectOfferingId: offerings[0].id,
+    date: "2026-10-02",
+    status: "present",
+    time: "09:00:00",
+    baseUpdatedAt: null,
+  };
+  const attendanceSync = await request(
+    "POST",
+    "/api/attendance/bulk",
+    { records: [attendancePayload] },
+    facultyALogin.data.token,
+  );
+  assert.equal(attendanceSync.status, 200);
+  assert.equal(attendanceSync.data[0].status, "created");
+  assert.equal(attendanceSync.data[0].localId, attendancePayload.localId);
+  assert.equal(typeof attendanceSync.data[0].serverUpdatedAt, "number");
+  const repeatedAttendanceSync = await request(
+    "POST",
+    "/api/attendance/bulk",
+    { records: [attendancePayload] },
+    facultyALogin.data.token,
+  );
+  assert.equal(repeatedAttendanceSync.data[0].status, "updated");
+  assert.equal(repeatedAttendanceSync.data[0].id, attendanceSync.data[0].id);
+  assert.equal(typeof repeatedAttendanceSync.data[0].serverUpdatedAt, "number");
+  const updatedAttendancePayload = {
+    ...attendancePayload,
+    status: "late",
+    time: "09:10:00",
+    baseUpdatedAt: repeatedAttendanceSync.data[0].serverUpdatedAt,
+  };
+  const updatedAttendance = await request(
+    "POST",
+    "/api/attendance/bulk",
+    { records: [updatedAttendancePayload] },
+    facultyALogin.data.token,
+  );
+  assert.equal(updatedAttendance.data[0].status, "updated");
+  assert.equal(updatedAttendance.data[0].serverStatus, "late");
+  assert.ok(
+    updatedAttendance.data[0].serverUpdatedAt > repeatedAttendanceSync.data[0].serverUpdatedAt,
+  );
+  const retriedUpdatedAttendance = await request(
+    "POST",
+    "/api/attendance/bulk",
+    { records: [updatedAttendancePayload] },
+    facultyALogin.data.token,
+  );
+  assert.equal(retriedUpdatedAttendance.data[0].status, "updated");
+  assert.equal(retriedUpdatedAttendance.data[0].id, updatedAttendance.data[0].id);
+  assert.equal(
+    (
+      await queryOne(
+        "SELECT COUNT(*) AS count FROM attendance WHERE studentId = ? AND subjectOfferingId = ? AND date = ?",
+        [studentARow.id, offerings[0].id, attendancePayload.date],
+      )
+    ).count,
+    1,
+  );
+
+  const unenrolledSync = await request(
+    "POST",
+    "/api/attendance/bulk",
+    {
+      records: [
+        {
+          ...attendancePayload,
+          localId: "unenrolled-regression-local-id",
+          studentId: studentB.studentId,
+          date: "2026-10-03",
+        },
+      ],
+    },
+    facultyALogin.data.token,
+  );
+  assert.equal(unenrolledSync.status, 200);
+  assert.equal(unenrolledSync.data[0].status, "failed");
+  assert.match(unenrolledSync.data[0].error, /not enrolled/i);
+
+  const unauthorizedAttendance = await request(
+    "POST",
+    "/api/attendance",
+    {
+      studentId: studentA.studentId,
+      subjectOfferingId: offerings[0].id,
+      date: "2026-10-04",
+      status: "present",
+      time: "09:00:00",
+    },
+    facultyBLogin.data.token,
+  );
+  assert.equal(unauthorizedAttendance.status, 403);
+
+  const enrollmentStatusDb = openTestDatabase();
+  await dbRun(
+    enrollmentStatusDb,
+    "UPDATE enrollments SET status = 'dropped' WHERE studentId = ? AND subjectOfferingId = ?",
+    [studentARow.id, offerings[0].id],
+  );
+  await closeDatabase(enrollmentStatusDb);
+  const droppedRoster = await request(
+    "GET",
+    `/api/faculty/subjects/${offerings[0].id}/students`,
+    undefined,
+    facultyALogin.data.token,
+  );
+  assert.deepEqual(droppedRoster.data, []);
+  const droppedAttendancePayload = {
+    ...attendancePayload,
+    localId: "dropped-regression-local-id",
+    date: "2026-10-05",
+  };
+  const droppedEnrollmentSync = await request(
+    "POST",
+    "/api/attendance/bulk",
+    {
+      records: [droppedAttendancePayload],
+    },
+    facultyALogin.data.token,
+  );
+  assert.equal(droppedEnrollmentSync.data[0].status, "failed");
+  assert.match(droppedEnrollmentSync.data[0].error, /not enrolled/i);
+  const restoreEnrollmentDb = openTestDatabase();
+  await dbRun(
+    restoreEnrollmentDb,
+    "UPDATE enrollments SET status = 'enrolled' WHERE studentId = ? AND subjectOfferingId = ?",
+    [studentARow.id, offerings[0].id],
+  );
+  await closeDatabase(restoreEnrollmentDb);
+  const retriedAttendance = await request(
+    "POST",
+    "/api/attendance/bulk",
+    { records: [droppedAttendancePayload] },
+    facultyALogin.data.token,
+  );
+  assert.equal(retriedAttendance.data[0].status, "created");
 
   const personalUpdate = await request(
     "PUT",
@@ -866,4 +1091,184 @@ test("sensitive role and resource boundaries reject unauthorized access without 
   assert.equal((await dbGet(integrityDb, "PRAGMA integrity_check")).integrity_check, "ok");
   assert.deepEqual(await dbAll(integrityDb, "PRAGMA foreign_key_check"), []);
   await closeDatabase(integrityDb);
+});
+
+test("completed enrollments are excluded from roster and attendance submission", async () => {
+  const faculty = await createAccount("faculty", "CompletedEnrollmentFaculty");
+  const activeStudent = await createAccount("student", "ActiveEnrollmentStudent");
+  const completedStudent = await createAccount("student", "CompletedEnrollmentStudent");
+  const [facultyLogin, activeStudentLogin, completedStudentLogin] = await Promise.all([
+    login(faculty.email),
+    login(activeStudent.loginEmail, "/api/students/login"),
+    login(completedStudent.loginEmail, "/api/students/login"),
+  ]);
+  assert.equal(facultyLogin.status, 200);
+  assert.equal(activeStudentLogin.status, 200);
+  assert.equal(completedStudentLogin.status, 200);
+
+  const offeringId = await createAssignedOffering(faculty, "COMPLETED");
+  for (const student of [activeStudent, completedStudent]) {
+    const enrollment = await request(
+      "POST",
+      "/api/enrollments",
+      { studentId: student.studentId, offeringIds: [offeringId] },
+      adminToken,
+    );
+    assert.equal(enrollment.status, 201, JSON.stringify(enrollment.data));
+  }
+
+  const db = openTestDatabase();
+  const completedStudentRow = await dbGet(db, "SELECT id FROM students WHERE studentId = ?", [
+    completedStudent.studentId,
+  ]);
+  await dbRun(
+    db,
+    "UPDATE enrollments SET status = 'completed' WHERE studentId = ? AND subjectOfferingId = ?",
+    [completedStudentRow.id, offeringId],
+  );
+  await closeDatabase(db);
+
+  const roster = await request(
+    "GET",
+    `/api/faculty/subjects/${offeringId}/students`,
+    undefined,
+    facultyLogin.data.token,
+  );
+  assert.equal(roster.status, 200);
+  assert.deepEqual(
+    roster.data.map((student) => student.studentId),
+    [activeStudent.studentId],
+  );
+
+  const attendanceDate = "2026-11-21";
+  const activeAttendance = await request(
+    "POST",
+    "/api/attendance",
+    {
+      studentId: activeStudent.studentId,
+      subjectOfferingId: offeringId,
+      date: attendanceDate,
+      status: "present",
+      time: "09:00:00",
+    },
+    facultyLogin.data.token,
+  );
+  assert.equal(activeAttendance.status, 201, JSON.stringify(activeAttendance.data));
+  assert.equal(activeAttendance.data.status, "present");
+
+  const completedAttendance = await request(
+    "POST",
+    "/api/attendance",
+    {
+      studentId: completedStudent.studentId,
+      subjectOfferingId: offeringId,
+      date: attendanceDate,
+      status: "present",
+      time: "09:00:00",
+    },
+    facultyLogin.data.token,
+  );
+  assert.equal(completedAttendance.status, 403);
+  assert.match(completedAttendance.data.error, /not enrolled/i);
+  assert.equal(
+    (
+      await queryOne(
+        "SELECT COUNT(*) AS count FROM attendance WHERE studentId = (SELECT id FROM students WHERE studentId = ?) AND subjectOfferingId = ? AND date = ?",
+        [activeStudent.studentId, offeringId, attendanceDate],
+      )
+    ).count,
+    1,
+  );
+  assert.equal(
+    (
+      await queryOne(
+        "SELECT COUNT(*) AS count FROM attendance WHERE studentId = ? AND subjectOfferingId = ? AND date = ?",
+        [completedStudentRow.id, offeringId, attendanceDate],
+      )
+    ).count,
+    0,
+  );
+});
+
+test("faculty roster access is limited to their assigned offerings", async () => {
+  const facultyA = await createAccount("faculty", "RosterAccessFacultyA");
+  const facultyB = await createAccount("faculty", "RosterAccessFacultyB");
+  const studentA = await createAccount("student", "RosterAccessStudentA");
+  const studentB = await createAccount("student", "RosterAccessStudentB");
+  const [facultyALogin, facultyBLogin] = await Promise.all([
+    login(facultyA.email),
+    login(facultyB.email),
+  ]);
+  assert.equal(facultyALogin.status, 200);
+  assert.equal(facultyBLogin.status, 200);
+
+  const offeringA = await createAssignedOffering(facultyA, "FACULTY-A");
+  const offeringB = await createAssignedOffering(facultyB, "FACULTY-B");
+  for (const [student, offeringId] of [
+    [studentA, offeringA],
+    [studentB, offeringB],
+  ]) {
+    const enrollment = await request(
+      "POST",
+      "/api/enrollments",
+      { studentId: student.studentId, offeringIds: [offeringId] },
+      adminToken,
+    );
+    assert.equal(enrollment.status, 201, JSON.stringify(enrollment.data));
+  }
+
+  for (const [token, offeringId, student] of [
+    [facultyALogin.data.token, offeringA, studentA],
+    [facultyBLogin.data.token, offeringB, studentB],
+  ]) {
+    const offerings = await request("GET", "/api/faculty/offerings", undefined, token);
+    assert.equal(offerings.status, 200);
+    assert.deepEqual(
+      offerings.data
+        .filter((offering) => offering.id === offeringId)
+        .map((offering) => offering.id),
+      [offeringId],
+    );
+    const roster = await request(
+      "GET",
+      `/api/faculty/subjects/${offeringId}/students`,
+      undefined,
+      token,
+    );
+    assert.equal(roster.status, 200);
+    assert.deepEqual(
+      roster.data.map((item) => item.studentId),
+      [student.studentId],
+    );
+  }
+
+  const beforeUnauthorizedRequests = await databaseSnapshot();
+  const deniedRequests = await Promise.all([
+    request(
+      "GET",
+      `/api/faculty/subjects/${offeringB}/students`,
+      undefined,
+      facultyALogin.data.token,
+    ),
+    request(
+      "GET",
+      `/api/faculty/subjects/${offeringA}/students`,
+      undefined,
+      facultyBLogin.data.token,
+    ),
+  ]);
+  for (const response of deniedRequests) {
+    assert.equal(response.status, 403);
+    const responseText = JSON.stringify(response.data);
+    for (const sensitiveValue of [
+      studentA.studentId,
+      studentA.firstName,
+      studentB.studentId,
+      studentB.firstName,
+    ]) {
+      assert.equal(responseText.includes(sensitiveValue), false);
+    }
+    assert.equal(responseText.includes("lastName"), false);
+  }
+  assert.deepEqual(await databaseSnapshot(), beforeUnauthorizedRequests);
 });

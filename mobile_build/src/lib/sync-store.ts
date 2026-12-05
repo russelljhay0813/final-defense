@@ -11,6 +11,10 @@ import {
   retryFailedAttendance as requeueFailedAttendance,
 } from "./db";
 import { ApiError, saveAttendanceBulk } from "./api";
+import {
+  canRetryAttendanceRequest as canRetryRequest,
+  isPermanentAttendanceSyncError as isPermanentRecordError,
+} from "./attendance-sync-policy";
 import { useToastStore } from "./toast-store";
 import { deleteAuthData } from "./storage";
 
@@ -37,18 +41,24 @@ function isConnectedToInternet(state: NetInfoState): boolean {
   return state.isConnected === true && state.isInternetReachable !== false;
 }
 
-function isPermanentRecordError(message: string): boolean {
-  return /conflict|invalid|missing|required|forbidden|not authorized|not enrolled|not found|unauthorized/i.test(
-    message,
-  );
-}
-
-function canRetryRequest(status: number | undefined): boolean {
-  return status === undefined || status === 408 || status === 425 || status === 429 || status >= 500;
+function userFacingSyncError(status: number | undefined, message?: string): string {
+  if (status === 401) return "Authentication expired. Sign in again to synchronize saved attendance.";
+  if (status === 403 || /forbidden|not authorized/i.test(message ?? "")) {
+    return "You are not authorized to synchronize this attendance. Contact an administrator.";
+  }
+  if (/not enrolled/i.test(message ?? "")) {
+    return "This student no longer has an active enrollment in this offering. Review the roster.";
+  }
+  if (status === 409 || /conflict/i.test(message ?? "")) {
+    return "Attendance changed elsewhere. Review the saved status before trying again.";
+  }
+  if (status !== undefined && status >= 400 && status < 500) {
+    return "Some attendance records were not accepted. Review the student roster and attendance details.";
+  }
+  return "The attendance service is temporarily unavailable. Saved records will remain on this device and can be retried.";
 }
 
 let retryTimeout: ReturnType<typeof setTimeout> | null = null;
-let syncRequestedDuringRun = false;
 
 function clearRetryTimeout() {
   if (retryTimeout) clearTimeout(retryTimeout);
@@ -138,7 +148,6 @@ export const useSyncStore = create<SyncState>((set, get) => ({
 
   syncPendingAttendance: async () => {
     if (get().isSyncing) {
-      syncRequestedDuringRun = true;
       return "already-syncing";
     }
     if (!get().isConnected) return "offline";
@@ -150,8 +159,13 @@ export const useSyncStore = create<SyncState>((set, get) => ({
       records = await getPendingAttendance();
       if (!records.length) return "nothing-to-sync";
 
-      const localIds = records.map((record) => String(record.id));
-      await markAttendanceSyncing(localIds);
+      const claimedIds = new Set(
+        await markAttendanceSyncing(
+          records.map((record) => ({ id: String(record.id), updatedAt: record.updatedAt })),
+        ),
+      );
+      records = records.filter((record) => claimedIds.has(String(record.id)));
+      if (!records.length) return "nothing-to-sync";
       set({ progress: { completed: 0, total: records.length } });
 
       const results = await saveAttendanceBulk(
@@ -178,16 +192,26 @@ export const useSyncStore = create<SyncState>((set, get) => ({
         if (
           result &&
           (result.status === "created" || result.status === "updated") &&
-          result.id
+          result.id &&
+          typeof result.serverUpdatedAt === "number" &&
+          Number.isFinite(result.serverUpdatedAt)
         ) {
-          await markAttendanceSynced(localId, result.id);
+          await markAttendanceSynced(
+            localId,
+            result.id,
+            record.updatedAt,
+            result.serverUpdatedAt,
+          );
         } else {
           failed += 1;
-          const message = result?.error ?? "The server did not confirm this attendance record.";
+          const message =
+            result?.error ??
+            "The server did not confirm this attendance record with a synchronization version.";
           await markAttendanceFailed(
             localId,
-            message,
+            userFacingSyncError(result?.code === "ATTENDANCE_CONFLICT" ? 409 : undefined, message),
             result ? !isPermanentRecordError(message) : true,
+            record.updatedAt,
           );
         }
         set({ progress: { completed: index + 1, total: records.length } });
@@ -206,17 +230,18 @@ export const useSyncStore = create<SyncState>((set, get) => ({
       if (status === 401) {
         void deleteAuthData();
       }
-      const message =
-        status === 401
-          ? "Authentication expired. Sign in again to synchronize saved attendance."
-          : status === 403
-            ? "You are no longer authorized to synchronize this attendance. Contact an administrator."
-            : error instanceof Error
-              ? error.message
-              : String(error);
+      const message = userFacingSyncError(
+        status,
+        error instanceof Error ? error.message : String(error),
+      );
       const retryable = canRetryRequest(status);
       for (const record of records) {
-        await markAttendanceFailed(String(record.id), message, retryable);
+        await markAttendanceFailed(
+          String(record.id),
+          message,
+          retryable,
+          record.updatedAt,
+        );
       }
       set({ error: message });
       useToastStore.getState().showToast(`Sync failed: ${message}`, "error");
@@ -226,13 +251,13 @@ export const useSyncStore = create<SyncState>((set, get) => ({
       try {
         await get().refreshPendingCount();
         await scheduleEligibleRetry(get);
+        const remaining = await getPendingAttendance();
+        if (remaining.length > 0 && get().isConnected) {
+          void get().syncPendingAttendance();
+        }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         set({ error: `Unable to refresh local attendance status: ${message}` });
-      }
-      if (syncRequestedDuringRun) {
-        syncRequestedDuringRun = false;
-        if (get().isConnected) void get().syncPendingAttendance();
       }
     }
   },

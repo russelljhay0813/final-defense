@@ -816,10 +816,13 @@ function resolveAttendanceConflict(
 ) {
   if (!existing) return null;
   const parsedBase = baseUpdatedAt == null ? null : Number(baseUpdatedAt);
+  const sameAttendance = existing.status === incomingStatus &&
+    String(existing.time ?? "") === String(incomingTime ?? "");
   if (
     parsedBase != null &&
     Number.isFinite(parsedBase) &&
-    Number(existing.updatedAt) !== parsedBase
+    Number(existing.updatedAt) !== parsedBase &&
+    !sameAttendance
   ) {
     return {
       error: "Attendance conflict: the server record changed after this device saved its snapshot.",
@@ -3386,7 +3389,7 @@ app.post("/api/attendance", requireJwtRole("admin", "faculty"), async (req, res)
     });
   }
   const entryId = existing?.id ?? crypto.randomUUID();
-  const updatedAt = Date.now();
+  const updatedAt = Math.max(Date.now(), Number(existing?.updatedAt ?? 0) + 1);
   await run(
     db,
     `INSERT INTO attendance (id, studentId, subjectOfferingId, date, time, status, updatedAt)
@@ -3475,7 +3478,7 @@ app.post("/api/attendance/bulk", requireJwtRole("admin", "faculty"), async (req,
       continue;
     }
     const entryId = existing?.id ?? crypto.randomUUID();
-    const updatedAt = Date.now();
+    const updatedAt = Math.max(Date.now(), Number(existing?.updatedAt ?? 0) + 1);
     await run(
       db,
       `INSERT INTO attendance (id, studentId, subjectOfferingId, date, time, status, updatedAt)
@@ -3486,10 +3489,17 @@ app.post("/api/attendance/bulk", requireJwtRole("admin", "faculty"), async (req,
     );
     const stored = await get(
       db,
-      "SELECT id FROM attendance WHERE studentId = ? AND subjectOfferingId = ? AND date = ?",
+      "SELECT id, status, time, updatedAt FROM attendance WHERE studentId = ? AND subjectOfferingId = ? AND date = ?",
       [studentUuid, subjectOfferingId, date],
     );
-    results.push({ localId, id: stored.id, status: existing ? "updated" : "created" });
+    results.push({
+      localId,
+      id: stored.id,
+      status: existing ? "updated" : "created",
+      serverStatus: stored.status,
+      serverTime: stored.time,
+      serverUpdatedAt: stored.updatedAt,
+    });
   }
 
   await createActivityLog(
@@ -3538,7 +3548,7 @@ app.get(
       `SELECT s.id, s.studentId, s.firstName, s.lastName
        FROM enrollments e
        JOIN students s ON s.id = e.studentId
-       WHERE e.subjectOfferingId = ?
+       WHERE e.subjectOfferingId = ? AND e.status = 'enrolled'
        ORDER BY s.lastName, s.firstName`,
       [req.params.subjectId],
     );

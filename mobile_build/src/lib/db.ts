@@ -1,5 +1,16 @@
 import * as SQLite from "expo-sqlite";
 import { Platform } from "react-native";
+import {
+  canAcknowledgeAttendanceSync,
+  canClaimAttendanceSync,
+  canRetryAttendanceSync,
+  CLAIM_ATTENDANCE_SQL,
+  GET_PENDING_ATTENDANCE_SQL,
+  GET_SYNCING_ATTENDANCE_RETRY_COUNT_SQL,
+  MARK_ATTENDANCE_FAILED_SQL,
+  MARK_ATTENDANCE_SYNCED_SQL,
+  MARK_EDITED_ATTENDANCE_SERVER_VERSION_SQL,
+} from "./attendance-sync-policy";
 
 const DB_NAME = "piat_mobile.db";
 const isWeb = Platform.OS === "web";
@@ -451,7 +462,10 @@ export async function getServerAttendanceSnapshot(
   await initDb();
   return (
     (await db.getFirstAsync(
-      `SELECT * FROM server_attendance WHERE studentId = ? AND offeringId = ? AND date = ?`,
+      `SELECT st.studentId AS studentId, sa.offeringId, sa.date, sa.serverId, sa.status, sa.time, sa.updatedAt
+       FROM server_attendance sa
+       JOIN students st ON st.id = sa.studentId
+       WHERE st.studentId = ? AND sa.offeringId = ? AND sa.date = ?`,
       [studentId, offeringId, date],
     )) ?? null
   );
@@ -481,6 +495,7 @@ export async function saveAttendanceRecord(
     const existing = await getAttendanceRecord(record.studentId, record.offeringId, record.date);
     const serverSnapshot = await getServerAttendanceSnapshot(record.studentId, record.offeringId, record.date);
     const id = existing?.id ?? record.id;
+    const updatedAt = Math.max(record.updatedAt, (existing?.updatedAt ?? 0) + 1);
     const syncStatus =
       existing && existing.status === record.status && existing.syncStatus === "synced"
         ? "synced"
@@ -488,6 +503,7 @@ export async function saveAttendanceRecord(
     const saved: AttendanceRecord = {
       ...record,
       id,
+      updatedAt,
       serverId: existing?.serverId ?? record.serverId ?? null,
       serverUpdatedAt: existing?.serverUpdatedAt ?? record.serverUpdatedAt ?? serverSnapshot?.updatedAt ?? null,
       lastSyncAt: existing?.lastSyncAt ?? record.lastSyncAt ?? null,
@@ -505,6 +521,7 @@ export async function saveAttendanceRecord(
   const existing = await getAttendanceRecord(record.studentId, record.offeringId, record.date);
   const serverSnapshot = await getServerAttendanceSnapshot(record.studentId, record.offeringId, record.date);
   const id = existing ? existing.id : record.id;
+  const updatedAt = Math.max(record.updatedAt, (existing?.updatedAt ?? 0) + 1);
   const previousStatus = existing?.status ?? null;
   const syncStatus =
     existing && existing.status === record.status && existing.syncStatus === "synced"
@@ -535,18 +552,72 @@ export async function saveAttendanceRecord(
       null,
       1,
       existing?.serverUpdatedAt ?? record.serverUpdatedAt ?? serverSnapshot?.updatedAt ?? null,
-      record.updatedAt,
+      updatedAt,
     ],
   );
 
   return {
     ...record,
     id,
+    updatedAt,
     serverId: existing?.serverId ?? record.serverId ?? null,
     syncStatus,
     isUpdated: !!existing,
     previousStatus,
   };
+}
+
+export async function restoreAttendanceRecord(
+  studentId: string,
+  offeringId: string,
+  date: string,
+  previousRecord: AttendanceRecord | null,
+): Promise<void> {
+  const key = `${studentId}:${offeringId}:${date}`;
+  if (isWeb) {
+    if (previousRecord) webAttendance.set(key, previousRecord);
+    else webAttendance.delete(key);
+    return;
+  }
+  await initDb();
+  if (!previousRecord) {
+    await db.runAsync(
+      `DELETE FROM attendance WHERE studentId = ? AND offeringId = ? AND date = ?`,
+      [studentId, offeringId, date],
+    );
+    return;
+  }
+  await db.runAsync(
+    `INSERT OR REPLACE INTO attendance (
+       id, studentId, studentName, offeringId, subjectCode, subjectName, facultyId, date, time,
+       academicYear, semester, status, syncStatus, serverId, retryCount, nextRetryAt,
+       lastAttemptAt, lastSyncAt, lastError, retryable, serverUpdatedAt, updatedAt
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      previousRecord.id,
+      previousRecord.studentId,
+      previousRecord.studentName,
+      previousRecord.offeringId,
+      previousRecord.subjectCode,
+      previousRecord.subjectName,
+      previousRecord.facultyId,
+      previousRecord.date,
+      previousRecord.time,
+      previousRecord.academicYear,
+      previousRecord.semester,
+      previousRecord.status,
+      previousRecord.syncStatus,
+      previousRecord.serverId ?? null,
+      previousRecord.retryCount ?? 0,
+      previousRecord.nextRetryAt ?? null,
+      previousRecord.lastAttemptAt ?? null,
+      previousRecord.lastSyncAt ?? null,
+      previousRecord.lastError ?? null,
+      previousRecord.retryable === false || previousRecord.retryable === 0 ? 0 : 1,
+      previousRecord.serverUpdatedAt ?? null,
+      previousRecord.updatedAt,
+    ],
+  );
 }
 
 export async function getOfferingRoster(offeringId: string, date: string): Promise<RosterStudent[]> {
@@ -560,9 +631,16 @@ export async function getOfferingRoster(offeringId: string, date: string): Promi
         );
         return {
           ...student,
-          attendanceStatus: attendance?.status,
+          attendanceStatus:
+            attendance?.status ??
+            webServerAttendance.get(`${student!.studentId}:${offeringId}:${date}`)?.status,
           attendanceSyncStatus: attendance?.syncStatus,
-          attendanceId: attendance?.id,
+          attendanceId:
+            attendance?.id ??
+            webServerAttendance.get(`${student!.studentId}:${offeringId}:${date}`)?.serverId,
+          serverUpdatedAt:
+            attendance?.serverUpdatedAt ??
+            webServerAttendance.get(`${student!.studentId}:${offeringId}:${date}`)?.updatedAt,
         };
       })
       .sort((left, right) => `${left!.lastName} ${left!.firstName}`.localeCompare(`${right!.lastName} ${right!.firstName}`));
@@ -635,19 +713,17 @@ export async function getPendingAttendance(): Promise<AttendanceRecord[]> {
     const now = Date.now();
     return [...webAttendance.values()].filter(
       (record) =>
-        record.syncStatus === "pending" ||
-        (record.syncStatus === "failed" &&
-          record.retryable !== false &&
-          record.retryable !== 0 &&
-          (record.nextRetryAt == null || record.nextRetryAt <= now)),
+        canRetryAttendanceSync(
+          record.syncStatus,
+          record.retryable ?? true,
+          record.nextRetryAt,
+          now,
+        ),
     );
   }
   await initDb();
   return await db.getAllAsync(
-    `SELECT * FROM attendance
-     WHERE syncStatus = 'pending'
-        OR (syncStatus = 'failed' AND retryable = 1 AND (nextRetryAt IS NULL OR nextRetryAt <= ?))
-     ORDER BY updatedAt ASC`,
+    GET_PENDING_ATTENDANCE_SQL,
     [Date.now()],
   );
 }
@@ -714,55 +790,81 @@ export async function getAttendanceSyncSummary(): Promise<AttendanceSyncSummary>
   };
 }
 
-export async function markAttendanceSyncing(ids: string[]): Promise<void> {
-  if (!ids.length) return;
+export async function markAttendanceSyncing(
+  records: Array<Pick<AttendanceRecord, "id" | "updatedAt">>,
+): Promise<string[]> {
+  if (!records.length) return [];
   const now = Date.now();
   if (isWeb) {
-    for (const [key, record] of webAttendance) {
-      if (ids.includes(record.id)) {
-        webAttendance.set(key, { ...record, syncStatus: "syncing", lastAttemptAt: now });
+    const claimed: string[] = [];
+    for (const candidate of records) {
+      for (const [key, record] of webAttendance) {
+        if (
+          record.id === candidate.id &&
+          canClaimAttendanceSync(record.syncStatus, record.updatedAt, candidate.updatedAt)
+        ) {
+          webAttendance.set(key, { ...record, syncStatus: "syncing", lastAttemptAt: now });
+          claimed.push(candidate.id);
+          break;
+        }
       }
     }
-    return;
+    return claimed;
   }
   await initDb();
+  const claimed: string[] = [];
   await db.withTransactionAsync(async () => {
-    for (const id of ids) {
-      await db.runAsync(
-        `UPDATE attendance SET syncStatus = 'syncing', lastAttemptAt = ? WHERE id = ?`,
-        [now, id],
+    for (const record of records) {
+      const result = await db.runAsync(
+        CLAIM_ATTENDANCE_SQL,
+        [now, record.id, record.updatedAt],
       );
+      if (result.changes > 0) claimed.push(record.id);
     }
   });
+  return claimed;
 }
 
-export async function markAttendanceSynced(id: string, serverId: string): Promise<void> {
+export async function markAttendanceSynced(
+  id: string,
+  serverId: string,
+  expectedUpdatedAt: number,
+  serverUpdatedAt: number,
+): Promise<void> {
   const now = Date.now();
   if (isWeb) {
     for (const [key, record] of webAttendance) {
       if (record.id === id) {
-        webAttendance.set(key, {
-          ...record,
-          serverId,
-          syncStatus: "synced",
-          lastSyncAt: now,
-          lastError: null,
-          retryCount: 0,
-          nextRetryAt: null,
-          retryable: true,
-        });
+        if (canAcknowledgeAttendanceSync(record.syncStatus, record.updatedAt, expectedUpdatedAt)) {
+          webAttendance.set(key, {
+            ...record,
+            serverId,
+            serverUpdatedAt,
+            syncStatus: "synced",
+            lastSyncAt: now,
+            lastError: null,
+            retryCount: 0,
+            nextRetryAt: null,
+            retryable: true,
+          });
+        } else if (record.syncStatus === "pending" && record.updatedAt !== expectedUpdatedAt) {
+          webAttendance.set(key, { ...record, serverId, serverUpdatedAt });
+        }
       }
     }
     return;
   }
   await initDb();
-  await db.runAsync(
-    `UPDATE attendance
-     SET serverId = ?, syncStatus = 'synced', lastSyncAt = ?, lastError = NULL,
-         retryCount = 0, nextRetryAt = NULL, retryable = 1
-     WHERE id = ?`,
-    [serverId, now, id],
+  const result = await db.runAsync(
+    MARK_ATTENDANCE_SYNCED_SQL,
+    [serverId, serverUpdatedAt, now, id, expectedUpdatedAt],
   );
+  if (result.changes === 0) {
+    await db.runAsync(
+      MARK_EDITED_ATTENDANCE_SERVER_VERSION_SQL,
+      [serverId, serverUpdatedAt, id, expectedUpdatedAt],
+    );
+  }
 }
 
 const MAX_SYNC_ATTEMPTS = 8;
@@ -773,10 +875,18 @@ export async function markAttendanceFailed(
   id: string,
   error: string,
   retryable: boolean,
+  expectedUpdatedAt: number,
 ): Promise<void> {
   if (isWeb) {
     for (const [key, record] of webAttendance) {
-      if (record.id !== id || record.syncStatus === "synced") continue;
+      if (
+        record.id !== id ||
+        !canAcknowledgeAttendanceSync(
+          record.syncStatus,
+          record.updatedAt,
+          expectedUpdatedAt,
+        )
+      ) continue;
       const retryCount = (record.retryCount ?? 0) + 1;
       const canRetry = retryable && retryCount < MAX_SYNC_ATTEMPTS;
       const delay = Math.min(MAX_RETRY_DELAY, INITIAL_RETRY_DELAY * 2 ** (retryCount - 1));
@@ -793,18 +903,16 @@ export async function markAttendanceFailed(
   }
   await initDb();
   const row = (await db.getFirstAsync(
-    `SELECT retryCount FROM attendance WHERE id = ?`,
-    [id],
+    GET_SYNCING_ATTENDANCE_RETRY_COUNT_SQL,
+    [id, expectedUpdatedAt],
   )) as { retryCount: number } | null;
   if (!row) return;
   const retryCount = row.retryCount + 1;
   const canRetry = retryable && retryCount < MAX_SYNC_ATTEMPTS;
   const delay = Math.min(MAX_RETRY_DELAY, INITIAL_RETRY_DELAY * 2 ** (retryCount - 1));
   await db.runAsync(
-    `UPDATE attendance
-     SET syncStatus = 'failed', retryCount = ?, nextRetryAt = ?, lastError = ?, retryable = ?
-     WHERE id = ? AND syncStatus != 'synced'`,
-    [retryCount, canRetry ? Date.now() + delay : null, error, canRetry ? 1 : 0, id],
+    MARK_ATTENDANCE_FAILED_SQL,
+    [retryCount, canRetry ? Date.now() + delay : null, error, canRetry ? 1 : 0, id, expectedUpdatedAt],
   );
 }
 

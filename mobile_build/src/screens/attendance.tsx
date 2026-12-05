@@ -1,17 +1,26 @@
 import { useEffect, useMemo, useState } from "react";
-import { FlatList, Pressable, StyleSheet, View } from "react-native";
-import { Button, Card, Text, TextInput } from "react-native-paper";
-import { getOfferingById, getOfferingRoster, saveAttendanceRecord, type OfferingRecord, type RosterStudent } from "../lib/db";
+import { Alert, FlatList, Pressable, StyleSheet, View } from "react-native";
+import { Button, Card, Icon, Text, TextInput } from "react-native-paper";
+import {
+  getAttendanceRecord,
+  getOfferingById,
+  getOfferingRoster,
+  restoreAttendanceRecord,
+  saveAttendanceRecord,
+  type AttendanceRecord,
+  type OfferingRecord,
+  type RosterStudent,
+} from "../lib/db";
 import { useSyncStore } from "../lib/sync-store";
 import { useToastStore } from "../lib/toast-store";
 import { generateId } from "../lib/utils";
 import { colors, ConnectionPill } from "../components/MobileShell";
 
 const statuses = [
-  { value: "present", label: "Present", color: colors.green, background: "#EAF6EC" },
-  { value: "late", label: "Late", color: colors.amber, background: "#FFF4E5" },
-  { value: "absent", label: "Absent", color: colors.red, background: "#FDECEC" },
-  { value: "excused", label: "Excused", color: colors.teal, background: colors.tealSoft },
+  { value: "present", label: "Present", icon: "check-circle-outline", color: colors.green },
+  { value: "late", label: "Late", icon: "clock-outline", color: colors.amber },
+  { value: "absent", label: "Absent", icon: "close-circle-outline", color: colors.red },
+  { value: "excused", label: "Excused", icon: "information-outline", color: colors.teal },
 ];
 
 type Student = RosterStudent;
@@ -29,6 +38,13 @@ function isValidDate(value: string): boolean {
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
+type UndoState = {
+  studentId: string;
+  studentName: string;
+  date: string;
+  previousRecord: AttendanceRecord | null;
+};
+
 export default function SubjectAttendanceScreen({ offeringId }: { offeringId: string }) {
   const [students, setStudents] = useState<Student[]>([]);
   const [search, setSearch] = useState("");
@@ -37,9 +53,16 @@ export default function SubjectAttendanceScreen({ offeringId }: { offeringId: st
   const [loading, setLoading] = useState(true);
   const [dateInput, setDateInput] = useState(() => localDateString(new Date()));
   const [loadingError, setLoadingError] = useState<string | null>(null);
+  const [lastUndo, setLastUndo] = useState<UndoState | null>(null);
   const sync = useSyncStore();
   const toast = useToastStore((state) => state.showToast);
   const validDate = isValidDate(dateInput);
+
+  useEffect(() => {
+    if (!lastUndo) return;
+    const timeout = setTimeout(() => setLastUndo(null), 5000);
+    return () => clearTimeout(timeout);
+  }, [lastUndo]);
 
   useEffect(() => {
     if (!offeringId || !validDate) return;
@@ -90,10 +113,16 @@ export default function SubjectAttendanceScreen({ offeringId }: { offeringId: st
     student: Student,
     status: string,
     notify = true,
+    autoSync = true,
   ): Promise<boolean> => {
     if (!offering || !validDate) return false;
     try {
-      await saveAttendanceRecord({
+      const previousRecord = await getAttendanceRecord(student.studentId, offeringId, dateInput);
+      const currentStatus = selectedStatus[student.studentId] ?? student.attendanceStatus;
+      if (currentStatus === status && (!previousRecord || previousRecord.syncStatus === "synced")) {
+        return true;
+      }
+      const saved = await saveAttendanceRecord({
         id: generateId(),
         studentId: student.studentId,
         studentName: `${student.lastName}, ${student.firstName}`,
@@ -110,15 +139,23 @@ export default function SubjectAttendanceScreen({ offeringId }: { offeringId: st
         serverUpdatedAt: student.serverUpdatedAt ?? null,
         updatedAt: Date.now(),
       });
+      setLastUndo({
+        studentId: student.studentId,
+        studentName: `${student.lastName}, ${student.firstName}`,
+        date: dateInput,
+        previousRecord,
+      });
       setSelectedStatus((previous) => ({ ...previous, [student.studentId]: status }));
       if (notify) toast("Attendance saved on this device.", "success");
-      try {
-        await sync.refreshPendingCount();
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        toast(`Attendance was saved locally, but its sync status could not refresh: ${message}`, "error");
+      if (notify || autoSync) {
+        try {
+          await sync.refreshPendingCount();
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          toast(`Attendance was saved locally, but its sync status could not refresh: ${detail}`, "error");
+        }
       }
-      if (sync.isConnected) {
+      if (autoSync && sync.isConnected && saved.syncStatus !== "synced") {
         void sync.syncPendingAttendance().catch((error: unknown) => {
           const message = error instanceof Error ? error.message : String(error);
           toast(`Attendance remains saved locally; sync failed: ${message}`, "error");
@@ -132,15 +169,82 @@ export default function SubjectAttendanceScreen({ offeringId }: { offeringId: st
     }
   };
 
-  const markAllPresent = async () => {
-    const saved = await Promise.all(
-      students.map((student) => saveStatus(student, "present", false)),
-    );
+  const saveBulkStatuses = async (targetStudents: Student[], message: string) => {
+    const saved: boolean[] = [];
+    for (const student of targetStudents) {
+      saved.push(await saveStatus(student, "present", false, false));
+    }
+    try {
+      await sync.refreshPendingCount();
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      toast(`Attendance was saved locally, but its sync status could not refresh: ${detail}`, "error");
+    }
     const failed = saved.filter((result) => !result).length;
     if (failed) {
       toast(`${failed} attendance record${failed === 1 ? "" : "s"} could not be saved.`, "error");
     } else {
-      toast(`${students.length} students marked present and saved locally.`, "success");
+      toast(message, "success");
+    }
+    if (sync.isConnected) void sync.syncPendingAttendance();
+  };
+
+  const markAllPresent = async () => {
+    await saveBulkStatuses(
+      students,
+      `${students.length} ${students.length === 1 ? "student" : "students"} marked present and saved locally.`,
+    );
+  };
+
+  const markRemainingPresent = () => {
+    const remaining = students.filter(
+      (student) => !(selectedStatus[student.studentId] ?? student.attendanceStatus),
+    );
+    if (!remaining.length) {
+      toast("Every student already has an attendance status.", "info");
+      return;
+    }
+    Alert.alert(
+      "Mark remaining present?",
+      `This will mark ${remaining.length} ${remaining.length === 1 ? "student" : "students"} without a status as present. Existing statuses will not change.`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Mark present",
+          onPress: () =>
+            void saveBulkStatuses(
+              remaining,
+              `${remaining.length} remaining ${remaining.length === 1 ? "student" : "students"} marked present and saved locally.`,
+            ),
+        },
+      ],
+    );
+  };
+
+  const undoLastSelection = async () => {
+    if (!lastUndo) return;
+    try {
+      await restoreAttendanceRecord(
+        lastUndo.studentId,
+        offeringId,
+        lastUndo.date,
+        lastUndo.previousRecord,
+      );
+      setSelectedStatus((previous) => {
+        const next = { ...previous };
+        if (lastUndo.previousRecord) {
+          next[lastUndo.studentId] = lastUndo.previousRecord.status;
+        } else {
+          delete next[lastUndo.studentId];
+        }
+        return next;
+      });
+      setLastUndo(null);
+      await sync.refreshPendingCount();
+      toast(`Undid attendance change for ${lastUndo.studentName}.`, "success");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      toast(`Unable to undo this attendance change: ${message}`, "error");
     }
   };
 
@@ -178,28 +282,40 @@ export default function SubjectAttendanceScreen({ offeringId }: { offeringId: st
                 {item.studentId} · {offering?.sectionName ?? "Section"}
               </Text>
             </View>
-            <Text style={[styles.current, { color: currentOption?.color ?? colors.muted }]}>
-              {current ? current.toUpperCase() : "NOT MARKED"}
-            </Text>
+            <View style={styles.currentStatus}>
+              {currentOption ? (
+                <Icon source={currentOption.icon} size={15} color={currentOption.color} />
+              ) : null}
+              <Text style={[styles.current, { color: currentOption?.color ?? colors.muted }]}>
+                {current ? current.toUpperCase() : "NOT MARKED"}
+              </Text>
+            </View>
           </View>
           <View style={styles.statuses}>
             {statuses.map((status) => (
               <Pressable
                 key={status.value}
                 onPress={() => void saveStatus(item, status.value)}
+                accessibilityRole="button"
+                accessibilityLabel={`Mark ${item.firstName} ${item.lastName} ${status.label.toLowerCase()}`}
+                accessibilityState={{ selected: current === status.value }}
                 style={[
                   styles.statusButton,
                   {
-                    backgroundColor:
-                      current === status.value ? status.background : colors.canvas,
+                    backgroundColor: current === status.value ? status.color : colors.white,
                     borderColor: current === status.value ? status.color : colors.line,
                   },
                 ]}
               >
+                <Icon
+                  source={status.icon}
+                  size={16}
+                  color={current === status.value ? colors.white : status.color}
+                />
                 <Text
                   style={[
                     styles.statusText,
-                    { color: current === status.value ? status.color : colors.muted },
+                    { color: current === status.value ? colors.white : colors.ink },
                   ]}
                 >
                   {status.label}
@@ -222,8 +338,13 @@ export default function SubjectAttendanceScreen({ offeringId }: { offeringId: st
             {offering?.subjectTitle ?? "Loading class details"}
           </Text>
           <Text style={styles.meta}>
-            {offering?.sectionName ?? "Section"} · {offering?.schedule ?? "Schedule"} ·{" "}
-            {offering?.room ?? "Room"}
+            {[
+              offering?.sectionName,
+              offering?.schedule,
+              offering?.room,
+            ]
+              .filter((value) => value && !/^(tba|to be announced|n\/a)$/i.test(value.trim()))
+              .join(" · ")}
           </Text>
         </View>
         <ConnectionPill />
@@ -233,7 +354,11 @@ export default function SubjectAttendanceScreen({ offeringId }: { offeringId: st
         dense
         label="Attendance date (YYYY-MM-DD)"
         value={dateInput}
-        onChangeText={setDateInput}
+        onChangeText={(value) => {
+          setDateInput(value);
+          setLastUndo(null);
+        }}
+        left={<TextInput.Icon icon="calendar" color={colors.muted} />}
         keyboardType="numbers-and-punctuation"
         style={styles.search}
         outlineColor={colors.line}
@@ -248,17 +373,30 @@ export default function SubjectAttendanceScreen({ offeringId }: { offeringId: st
           <View style={styles.summaryTop}>
             <View>
               <Text style={styles.summaryTitle}>{dateInput}</Text>
-              <Text style={styles.caption}>{students.length} students enrolled</Text>
+              <Text style={styles.caption}>
+                {students.length} {students.length === 1 ? "student" : "students"} enrolled
+              </Text>
             </View>
-            <Button
-              mode="contained"
-              compact
-              buttonColor={colors.teal}
-              onPress={markAllPresent}
-              disabled={!students.length || !validDate || loading}
-            >
-              Mark all present
-            </Button>
+            <View style={styles.bulkActions}>
+              <Button
+                mode="contained"
+                compact
+                buttonColor={colors.teal}
+                onPress={markAllPresent}
+                disabled={!students.length || !validDate || loading || sync.isSyncing}
+              >
+                Mark all present
+              </Button>
+              <Button
+                mode="outlined"
+                compact
+                textColor={colors.teal}
+                onPress={markRemainingPresent}
+                disabled={!students.length || !validDate || loading || sync.isSyncing}
+              >
+                Mark remaining ({students.filter((student) => !(selectedStatus[student.studentId] ?? student.attendanceStatus)).length})
+              </Button>
+            </View>
           </View>
           <View style={styles.counts}>
             {statuses.map((status) => (
@@ -272,12 +410,27 @@ export default function SubjectAttendanceScreen({ offeringId }: { offeringId: st
           </View>
         </Card.Content>
       </Card>
+      {lastUndo ? (
+        <View style={styles.undoRow}>
+          <Text style={styles.undoText}>Attendance updated for {lastUndo.studentName}.</Text>
+          <Button
+            mode="text"
+            compact
+            textColor={colors.teal}
+            accessibilityLabel={`Undo attendance update for ${lastUndo.studentName}`}
+            onPress={() => void undoLastSelection()}
+          >
+            Undo
+          </Button>
+        </View>
+      ) : null}
       <TextInput
         mode="outlined"
         dense
         placeholder="Search by student name or ID"
         value={search}
         onChangeText={setSearch}
+        left={<TextInput.Icon icon="magnify" color={colors.muted} />}
         style={styles.search}
         outlineColor={colors.line}
         activeOutlineColor={colors.teal}
@@ -302,19 +455,24 @@ export default function SubjectAttendanceScreen({ offeringId }: { offeringId: st
           Syncing {sync.progress.completed} of {sync.progress.total} records...
         </Text>
       ) : null}
+      {sync.isSyncing ? (
+        <Text style={styles.caption}>Synchronizing attendance with the server...</Text>
+      ) : sync.pendingCount > 0 ? (
+        <Text style={styles.localNotice}>
+          {sync.isConnected
+            ? "Attendance is saved on this device and awaiting server confirmation."
+            : "Attendance is saved on this device and will sync when online."}
+        </Text>
+      ) : null}
       <Button
         mode="contained"
         buttonColor={colors.teal}
         onPress={handleSave}
         loading={sync.isSyncing}
-        disabled={
-          sync.isSyncing ||
-          !validDate ||
-          (sync.pendingCount === 0 && sync.retryableFailedCount === 0)
-        }
+        disabled={sync.isSyncing || !validDate || (sync.pendingCount === 0 && sync.retryableFailedCount === 0)}
         style={styles.save}
       >
-        Sync saved attendance
+        {sync.isSyncing ? "Syncing attendance..." : "Sync saved attendance"}
       </Button>
     </View>
   );
@@ -329,9 +487,13 @@ const styles = StyleSheet.create({
   subtitle: { color: colors.ink, fontWeight: "600", marginTop: 3 },
   meta: { color: colors.muted, fontSize: 12, marginTop: 5 },
   summary: { backgroundColor: colors.white, borderRadius: 14, marginBottom: 12 },
-  summaryTop: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  summaryTop: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 },
+  bulkActions: { flex: 1, flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: 4 },
   summaryTitle: { color: colors.ink, fontWeight: "800" },
   caption: { color: colors.muted, fontSize: 12 },
+  undoRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", backgroundColor: colors.tealSoft, borderRadius: 10, paddingLeft: 12, marginBottom: 10 },
+  undoText: { color: colors.ink, fontSize: 12, flex: 1 },
+  localNotice: { color: colors.ink, fontSize: 12, marginTop: 6 },
   counts: { flexDirection: "row", justifyContent: "space-between", marginTop: 18 },
   count: { alignItems: "center" },
   countNumber: { fontSize: 22, fontWeight: "900" },
@@ -341,8 +503,9 @@ const styles = StyleSheet.create({
   studentHead: { flexDirection: "row", gap: 8, alignItems: "flex-start" },
   studentName: { color: colors.ink, fontSize: 15, fontWeight: "800" },
   current: { fontSize: 10, fontWeight: "800" },
-  statuses: { flexDirection: "row", gap: 6, marginTop: 12 },
-  statusButton: { flex: 1, borderRadius: 9, paddingVertical: 8, alignItems: "center", borderWidth: 1 },
+  currentStatus: { flexDirection: "row", alignItems: "center", gap: 4 },
+  statuses: { flexDirection: "row", gap: 5, marginTop: 12 },
+  statusButton: { flex: 1, minHeight: 48, borderRadius: 9, paddingHorizontal: 2, alignItems: "center", justifyContent: "center", gap: 2, borderWidth: 1 },
   statusText: { fontSize: 10, fontWeight: "700" },
   loading: { color: colors.muted, textAlign: "center", marginTop: 30 },
   error: { color: colors.red, fontSize: 12, marginBottom: 8 },
