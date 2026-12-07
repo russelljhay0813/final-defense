@@ -8,6 +8,7 @@ import {
   fetchAttendanceRecords,
   type FacultyRosterStudent,
   type SubjectOffering,
+  type GradeEntry,
 } from "@/lib/api";
 import { useEffect, useState, useCallback, useMemo } from "react";
 import { Input } from "@/components/ui/input";
@@ -20,15 +21,23 @@ function FacultyClassList() {
   const [facultyOfferings, setFacultyOfferings] = useState<SubjectOffering[]>([]);
   const [selectedOfferingId, setSelectedOfferingId] = useState<string>("");
   const [enrolledStudents, setEnrolledStudents] = useState<FacultyRosterStudent[]>([]);
-  const [grades, setGrades] = useState<any[]>([]);
+  const [grades, setGrades] = useState<GradeEntry[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [attendanceStatus, setAttendanceStatus] = useState<Record<string, string>>({});
+  const [loadingOfferings, setLoadingOfferings] = useState(true);
+  const [loadingRoster, setLoadingRoster] = useState(false);
+  const [rosterError, setRosterError] = useState("");
+  const rosterRequestId = useMemo(() => ({ current: 0 }), []);
+  const [rosterRetry, setRosterRetry] = useState(0);
 
   const loadFacultyOfferings = useCallback(async () => {
+    setLoadingOfferings(true);
     try {
       setFacultyOfferings(await fetchFacultyOfferings());
     } catch {
       setFacultyOfferings([]);
+    } finally {
+      setLoadingOfferings(false);
     }
   }, []);
 
@@ -41,12 +50,21 @@ function FacultyClassList() {
       setEnrolledStudents([]);
       setGrades([]);
       setAttendanceStatus({});
+      setRosterError("");
+      setLoadingRoster(false);
       return;
     }
 
+    const requestId = ++rosterRequestId.current;
     const loadData = async () => {
+      setLoadingRoster(true);
+      setRosterError("");
+      setEnrolledStudents([]);
+      setGrades([]);
+      setAttendanceStatus({});
       try {
         const offeringStudents = await fetchFacultyOfferingStudents(selectedOfferingId);
+        if (requestId !== rosterRequestId.current) return;
         setEnrolledStudents(offeringStudents);
 
         const allGrades = await fetchGrades({ offeringId: selectedOfferingId });
@@ -68,14 +86,18 @@ function FacultyClassList() {
           }
         }
         setAttendanceStatus(statusMap);
-      } catch {
+      } catch (error) {
+        if (requestId !== rosterRequestId.current) return;
         setEnrolledStudents([]);
         setGrades([]);
         setAttendanceStatus({});
+        setRosterError(error instanceof Error ? error.message : "Could not load the class roster.");
+      } finally {
+        if (requestId === rosterRequestId.current) setLoadingRoster(false);
       }
     };
     loadData();
-  }, [selectedOfferingId]);
+  }, [selectedOfferingId, rosterRequestId, rosterRetry]);
 
   const getStudentGrade = (studentId: string) => {
     const studentGrade = grades.find((g) => g.studentId === studentId && g.type === "overall");
@@ -104,20 +126,23 @@ function FacultyClassList() {
       </div>
 
       <div className="flex flex-wrap gap-2">
-        {facultyOfferings.length === 0 ? (
+        {loadingOfferings ? (
+          <p className="text-sm text-muted-foreground">Loading assigned subjects...</p>
+        ) : facultyOfferings.length === 0 ? (
           <p className="text-sm text-muted-foreground">No subject offerings assigned yet.</p>
         ) : (
           facultyOfferings.map((o) => (
             <button
               key={o.id}
               onClick={() => setSelectedOfferingId(o.id)}
-              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+              className={`rounded-lg px-3 py-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                 selectedOfferingId === o.id
                   ? "bg-primary text-primary-foreground"
                   : "border bg-card text-foreground hover:bg-muted"
               }`}
+              aria-pressed={selectedOfferingId === o.id}
             >
-              {o.subjectCode}
+              {o.subjectCode} - {o.sectionName || "Section"}
             </button>
           ))
         )}
@@ -146,8 +171,32 @@ function FacultyClassList() {
             </div>
           </div>
 
-          {filteredStudents.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No students enrolled.</p>
+          {loadingRoster ? (
+            <div className="space-y-2" aria-label="Loading class roster">
+              {[1, 2, 3, 4].map((row) => (
+                <div key={row} className="h-10 animate-pulse rounded-lg bg-muted/60" />
+              ))}
+            </div>
+          ) : rosterError ? (
+            <div
+              role="alert"
+              className="rounded-lg border border-destructive/30 bg-destructive/5 p-4"
+            >
+              <p className="text-sm text-destructive">{rosterError}</p>
+              <button
+                type="button"
+                onClick={() => setRosterRetry((value) => value + 1)}
+                className="mt-3 rounded-md border px-3 py-1.5 text-xs font-medium"
+              >
+                Retry
+              </button>
+            </div>
+          ) : filteredStudents.length === 0 ? (
+            <p className="rounded-lg bg-muted/40 px-4 py-8 text-center text-sm text-muted-foreground">
+              {searchQuery.trim()
+                ? "No students match your search."
+                : "No students are currently enrolled in this subject."}
+            </p>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-sm">

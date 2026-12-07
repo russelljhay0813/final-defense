@@ -13,6 +13,7 @@ import {
   fetchNotifications,
   type NotificationItem,
   fetchAnnouncements,
+  type StudentEnrollment,
 } from "@/lib/api";
 import { SEMESTERS } from "@/lib/subjects-store";
 
@@ -47,10 +48,47 @@ type AnnouncementItem = {
   createdAt: number;
 };
 
+function scheduleMatchesToday(schedule: string | undefined): boolean {
+  if (!schedule) return false;
+  const normalized = schedule.toUpperCase().replace(/[^A-Z]/g, " ");
+  const tokens: string[] =
+    normalized.match(
+      /\b(?:MON(?:DAY)?|TUE(?:SDAY)?|WED(?:NESDAY)?|THU(?:RSDAY)?|FRI(?:DAY)?|SAT(?:URDAY)?|SUN(?:DAY)?|M|T|W|TH|F|S)\b/g,
+    ) ?? [];
+  const day = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"][new Date().getDay()];
+  const compact = schedule.toUpperCase().replace(/\s+/g, "");
+  if (compact.includes("MWF") || compact.includes("MTWTHF")) {
+    if (["MON", "WED", "FRI"].includes(day)) return true;
+  }
+  if (compact.includes("TTH")) {
+    if (["TUE", "THU"].includes(day)) return true;
+  }
+  if (compact.includes("MW")) {
+    if (["MON", "WED"].includes(day)) return true;
+  }
+  if (compact.includes("TF")) {
+    if (["TUE", "FRI"].includes(day)) return true;
+  }
+  const aliases: Record<string, string[]> = {
+    MON: ["MON", "MONDAY", "M"],
+    TUE: ["TUE", "TUESDAY", "T"],
+    WED: ["WED", "WEDNESDAY", "W"],
+    THU: ["THU", "THURSDAY", "TH"],
+    FRI: ["FRI", "FRIDAY", "F"],
+    SAT: ["SAT", "SATURDAY", "S"],
+    SUN: ["SUN", "SUNDAY"],
+  };
+  return ((aliases as Record<string, string[]>)[day] ?? []).some((token) => tokens.includes(token));
+}
+
+function scheduleTime(schedule: string | undefined): string {
+  return schedule?.match(/\b\d{1,2}:\d{2}\b/)?.[0] ?? "23:59";
+}
+
 function FacultyDashboard() {
   const { user } = useAuth();
   const [facultyOfferings, setFacultyOfferings] = useState<SubjectOffering[]>([]);
-  const [enrollments, setEnrollments] = useState<any[]>([]);
+  const [enrollments, setEnrollments] = useState<StudentEnrollment[]>([]);
   const [recentGrades, setRecentGrades] = useState<RecentGrade[]>([]);
   const [recentAttendance, setRecentAttendance] = useState<RecentAttendance[]>([]);
   const [recentAnnouncements, setRecentAnnouncements] = useState<AnnouncementItem[]>([]);
@@ -61,20 +99,8 @@ function FacultyDashboard() {
   const [currentSemester, setCurrentSemester] = useState("—");
   const [currentAcademicYear, setCurrentAcademicYear] = useState("—");
 
-  const today = new Date().toISOString().slice(0, 10);
-  const aliases = useMemo(() => {
-    const todayToken = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"][new Date().getDay()];
-    const todayAliases: Record<string, string[]> = {
-      MON: ["M", "MW", "MWF", "MTH", "MON", "MONDAY"],
-      TUE: ["T", "TTH", "TF", "TUE", "TUESDAY"],
-      WED: ["W", "MW", "MWF", "WF", "WED", "WEDNESDAY"],
-      THU: ["TH", "TTH", "MTH", "THU", "THURSDAY"],
-      FRI: ["F", "MWF", "TF", "WF", "FRI", "FRIDAY"],
-      SAT: ["S", "SAT", "SATURDAY"],
-      SUN: ["SUN", "SUNDAY"],
-    };
-    return todayAliases[todayToken] ?? [];
-  }, []);
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 
   const loadFacultyData = useCallback(async () => {
     if (!user?.id) return;
@@ -95,31 +121,34 @@ function FacultyDashboard() {
     setFacultyOfferings(facultyOnly);
     setEnrollments(allEnrollments);
     setRecentGrades(
-        allGrades
-          .filter((g) => offeringIds.includes(g.subjectOfferingId))
-          .sort((a, b) => b.submittedAt - a.submittedAt)
-          .slice(0, 5)
-          .map((g) => ({
-            studentId: g.studentId,
-            studentName: g.studentName || `${g.studentFirstName ?? ""} ${g.studentLastName ?? ""}`.trim() || g.studentId,
-            subjectCode: g.subjectCode || "",
-            subjectTitle: g.subjectTitle || "",
-            grade: g.grade,
-            period: g.period,
-            createdAt: g.submittedAt,
-          })),
-      );
+      allGrades
+        .filter((g) => offeringIds.includes(g.subjectOfferingId))
+        .sort((a, b) => b.submittedAt - a.submittedAt)
+        .slice(0, 5)
+        .map((g) => ({
+          studentId: g.studentId,
+          studentName:
+            g.studentName ||
+            `${g.studentFirstName ?? ""} ${g.studentLastName ?? ""}`.trim() ||
+            g.studentId,
+          subjectCode: g.subjectCode || "",
+          subjectTitle: g.subjectTitle || "",
+          grade: g.grade,
+          period: g.period,
+          createdAt: g.submittedAt,
+        })),
+    );
     setPendingGradesCount(
-        allGrades.filter((g) => offeringIds.includes(g.subjectOfferingId) && g.status === "draft")
-          .length,
-      );
+      allGrades.filter((g) => offeringIds.includes(g.subjectOfferingId) && g.status === "draft")
+        .length,
+    );
     setCompletedGradesCount(
-        allGrades.filter(
-          (g) =>
-            offeringIds.includes(g.subjectOfferingId) &&
-            (g.status === "submitted" || g.status === "finalized"),
-        ).length,
-      );
+      allGrades.filter(
+        (g) =>
+          offeringIds.includes(g.subjectOfferingId) &&
+          (g.status === "submitted" || g.status === "finalized"),
+      ).length,
+    );
     const now = new Date();
     const currentMonth = now.getMonth();
     const computedSemester = currentMonth >= 6 ? SEMESTERS[0] : SEMESTERS[1];
@@ -132,7 +161,10 @@ function FacultyDashboard() {
     const fallbackOffering = facultyOnly[0];
     setCurrentSemester(user.semester || currentOffering?.semesterName || computedSemester);
     setCurrentAcademicYear(
-      user.academicYear || currentOffering?.academicYearCode || fallbackOffering?.academicYearCode || "—",
+      user.academicYear ||
+        currentOffering?.academicYearCode ||
+        fallbackOffering?.academicYearCode ||
+        "—",
     );
     setNotifications(notificationData.slice(0, 5));
     setRecentAnnouncements(
@@ -156,11 +188,10 @@ function FacultyDashboard() {
 
   const todayClasses = useMemo(
     () =>
-      facultyOfferings.filter((o) => {
-        const upper = (o.schedule ?? "").toUpperCase();
-        return aliases.some((a) => upper.includes(a));
-      }),
-    [facultyOfferings, aliases],
+      facultyOfferings
+        .filter((o) => scheduleMatchesToday(o.schedule))
+        .sort((a, b) => scheduleTime(a.schedule).localeCompare(scheduleTime(b.schedule))),
+    [facultyOfferings],
   );
 
   const totalStudents = useMemo(() => {
@@ -172,7 +203,9 @@ function FacultyDashboard() {
     const loadTodayAttendance = async () => {
       try {
         const offeringIds = facultyOfferings.map((o) => o.id);
-        const promises = offeringIds.map((oid) => fetchAttendanceRecords({ offeringId: oid, date: today }));
+        const promises = offeringIds.map((oid) =>
+          fetchAttendanceRecords({ offeringId: oid, date: today }),
+        );
         const results = await Promise.all(promises);
         const allRecords = results.flat();
         setTodayAttendanceCount(allRecords.length);
@@ -210,9 +243,34 @@ function FacultyDashboard() {
       <div>
         <h1 className="font-heading text-xl font-bold text-foreground">Faculty Dashboard</h1>
         <p className="text-sm text-muted-foreground">
-          Manage your classes and academic responsibilities - Staff ID: {" "}
+          Manage your classes and academic responsibilities - Staff ID:{" "}
           <span className="font-mono text-foreground">{user?.userId || "—"}</span>
         </p>
+      </div>
+      <div className="rounded-xl border bg-card p-4 shadow-sm">
+        <h2 className="mb-3 font-heading text-sm font-semibold text-card-foreground">
+          Quick Actions
+        </h2>
+        <div className="grid gap-2 sm:grid-cols-3">
+          <Link
+            to="/dashboard/faculty/attendance"
+            className="flex items-center gap-2 rounded-lg border px-4 py-3 text-sm font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          >
+            <CheckCircle className="h-4 w-4 text-accent" /> Take Attendance
+          </Link>
+          <Link
+            to="/dashboard/faculty/grades"
+            className="flex items-center gap-2 rounded-lg border px-4 py-3 text-sm font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          >
+            <BarChart3 className="h-4 w-4 text-accent" /> Enter Grades
+          </Link>
+          <Link
+            to="/dashboard/faculty/classes"
+            className="flex items-center gap-2 rounded-lg border px-4 py-3 text-sm font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          >
+            <Users className="h-4 w-4 text-accent" /> View Class Lists
+          </Link>
+        </div>
       </div>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {[
@@ -271,10 +329,23 @@ function FacultyDashboard() {
           </h2>
           <div className="flex items-center justify-between">
             <div>
-              <p className="text-3xl font-bold text-foreground">{pendingGradesCount}</p>
-              <p className="text-xs text-muted-foreground mt-1">
-                Draft grades requiring finalization
-              </p>
+              {pendingGradesCount === 0 ? (
+                <>
+                  <p className="flex items-center gap-2 text-lg font-bold text-green-700">
+                    <CheckCircle className="h-5 w-5" /> All caught up!
+                  </p>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    No draft grades require finalization
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="text-3xl font-bold text-foreground">{pendingGradesCount}</p>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    Draft grades requiring finalization
+                  </p>
+                </>
+              )}
             </div>
             <div className="h-12 w-12 rounded-lg bg-muted/50 flex items-center justify-center">
               <BarChart3 className="h-6 w-6 text-muted-foreground" />
@@ -298,7 +369,9 @@ function FacultyDashboard() {
                   className="flex items-center gap-4 rounded-lg bg-muted/50 px-4 py-3"
                 >
                   <div className="flex-1">
-                    <span className="font-heading text-sm font-bold text-foreground">{o.subjectCode}</span>
+                    <span className="font-heading text-sm font-bold text-foreground">
+                      {o.subjectCode}
+                    </span>
                     <span className="ml-2 text-sm text-foreground">{o.subjectTitle}</span>
                     <div className="mt-0.5 text-xs text-muted-foreground">
                       {o.schedule} · {o.room}

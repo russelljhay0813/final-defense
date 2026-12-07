@@ -9,18 +9,22 @@ import {
   fetchAttendanceRecords,
   type FacultyRosterStudent,
   type SubjectOffering,
+  type GradeEntry,
 } from "@/lib/api";
 
 export const Route = createFileRoute("/dashboard/faculty/subject-details")({
+  validateSearch: (search: Record<string, unknown>) => ({
+    offeringId: typeof search.offeringId === "string" ? search.offeringId : undefined,
+  }),
   component: SubjectDetailsPage,
 });
 
 function SubjectDetailsPage() {
-  const offeringId = (Route.useParams() as any).offeringId as string | undefined;
+  const offeringId = Route.useSearch({ select: (search) => search.offeringId });
   const [offering, setOffering] = useState<SubjectOffering | null>(null);
   const [enrolledStudents, setEnrolledStudents] = useState<FacultyRosterStudent[]>([]);
   const [loading, setLoading] = useState(true);
-  const [grades, setGrades] = useState<any[]>([]);
+  const [grades, setGrades] = useState<GradeEntry[]>([]);
   const [attendanceStatus, setAttendanceStatus] = useState<Record<string, string>>({});
   const [searchQuery, setSearchQuery] = useState("");
 

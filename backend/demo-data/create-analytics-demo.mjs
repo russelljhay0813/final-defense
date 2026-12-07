@@ -190,6 +190,7 @@ async function main() {
   };
   const syntheticStudents = new Map();
   const generatedCounts = new Map();
+  const syntheticEnrollmentCounts = new Map();
   let generatedRecords = 0;
 
   async function add(table, row, track = true) {
@@ -648,6 +649,16 @@ async function main() {
                 faculty.length;
               const assignedFaculty = faculty[facultyIndex];
               const offeringId = crypto.randomUUID();
+              const schedulePatterns = [
+                ["MWF", "08:00-09:00", "Room 302"],
+                ["TTH", "09:00-10:30", "Room 204"],
+                ["MW", "13:00-14:30", "Room 305"],
+                ["TF", "10:00-11:30", "Room 201"],
+              ];
+              const [meetingDays, meetingTime, classroom] = schedulePatterns[
+                (programIndex + subjectIndex + termNumber + level.charCodeAt(0)) %
+                  schedulePatterns.length
+              ];
               const offering = {
                 id: offeringId,
                 subjectId: subject.subjectId,
@@ -655,8 +666,8 @@ async function main() {
                 semesterId: semester.id,
                 sectionId,
                 facultyId: assignedFaculty.id,
-                schedule: `Synthetic ${termNumber} / ${subjectIndex + 1}`,
-                room: `DEMO-${100 + programIndex}`,
+                schedule: `${meetingDays}, ${meetingTime}`,
+                room: classroom,
                 capacity: 60,
                 status: "active",
                 createdAt,
@@ -721,6 +732,19 @@ async function main() {
               throw new Error(
                 `Missing demo offering for ${student.studentId} ${subject.subjectCode}`,
               );
+            const rosterSizes = [2, 15, 40];
+            if (!syntheticEnrollmentCounts.has(offering.id)) {
+              syntheticEnrollmentCounts.set(
+                offering.id,
+                {
+                  target: rosterSizes[sumSeed(offering.id) % rosterSizes.length],
+                  current: 0,
+                },
+              );
+            }
+            const offeringCount = syntheticEnrollmentCounts.get(offering.id);
+            if (offeringCount.current >= offeringCount.target) continue;
+            offeringCount.current += 1;
             const enrolledAt = dateTimestamp(
               `${year.code.slice(0, 4)}-${semester.sequence === 1 ? "06-01" : "11-01"}`,
             );
@@ -748,7 +772,7 @@ async function main() {
                   component: null,
                   maxPoints: 100,
                   status: "finalized",
-                  submittedAt: enrolledAt + 120 * 86400000,
+                  submittedAt: enrolledAt + (120 + (seed % 35)) * 86400000,
                 });
               }
             }

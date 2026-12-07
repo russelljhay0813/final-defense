@@ -1,9 +1,14 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { motion } from "framer-motion";
-import { BookOpen, Users, Calendar, MapPin, GraduationCap } from "lucide-react";
+import { ArrowRight, BookOpen, Users, Calendar, MapPin, GraduationCap } from "lucide-react";
 import { FacultyBreadcrumb } from "@/components/FacultyBreadcrumb";
 import { useEffect, useState, useCallback } from "react";
-import { fetchFacultyOfferings, fetchEnrollments, type SubjectOffering } from "@/lib/api";
+import {
+  fetchFacultyOfferings,
+  fetchEnrollments,
+  type StudentEnrollment,
+  type SubjectOffering,
+} from "@/lib/api";
 
 export const Route = createFileRoute("/dashboard/faculty/subjects")({
   component: FacultyMySubjects,
@@ -11,7 +16,7 @@ export const Route = createFileRoute("/dashboard/faculty/subjects")({
 
 function FacultyMySubjects() {
   const [facultyOfferings, setFacultyOfferings] = useState<SubjectOffering[]>([]);
-  const [enrollments, setEnrollments] = useState<any[]>([]);
+  const [enrollments, setEnrollments] = useState<StudentEnrollment[]>([]);
   const [loading, setLoading] = useState(true);
 
   const loadFacultyOfferings = useCallback(async () => {
@@ -76,9 +81,10 @@ function FacultyMySubjects() {
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: i * 0.05 }}
             >
-              <a
-                href={`/dashboard/faculty/subject-details?offeringId=${encodeURIComponent(offering.id)}`}
-                className="block rounded-xl border bg-card p-5 shadow-sm hover:bg-muted/30 transition-colors"
+              <Link
+                to="/dashboard/faculty/subject-details"
+                search={{ offeringId: offering.id }}
+                className="block rounded-xl border bg-card p-5 shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
               >
                 <div className="flex items-start justify-between mb-3">
                   <div className="flex-1">
@@ -99,7 +105,7 @@ function FacultyMySubjects() {
                     <span>·</span>
                     <span>{offering.yearLevel || "All Years"}</span>
                     <span>·</span>
-                    <span>{offering.semesterName || "All Semesters"}</span>
+                    <span>{offering.sectionName || "Section"}</span>
                   </div>
                   <div className="flex items-center gap-2 text-muted-foreground">
                     <Calendar className="h-3.5 w-3.5" />
@@ -118,9 +124,16 @@ function FacultyMySubjects() {
                       {getStudentCount(offering.id)} students
                     </span>
                   </div>
-                  <span className="text-xs text-muted-foreground">{offering.units} units</span>
+                  <span className="flex items-center gap-2">
+                    <span className="rounded-full bg-primary/10 px-2.5 py-1 text-xs font-semibold text-primary">
+                      {offering.units ?? 0} Units
+                    </span>
+                    <span className="flex items-center text-xs font-medium text-primary">
+                      View Details <ArrowRight className="ml-1 h-3.5 w-3.5" />
+                    </span>
+                  </span>
                 </div>
-              </a>
+              </Link>
             </motion.div>
           ))}
         </div>

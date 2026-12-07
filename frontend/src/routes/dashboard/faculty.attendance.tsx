@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useState, useMemo, useEffect, useCallback } from "react";
+import { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { motion } from "framer-motion";
 import {
   UserCheck,
@@ -39,6 +39,10 @@ function FacultyAttendance() {
   const [selectedDate, setSelectedDate] = useState(new Date().toISOString().slice(0, 10));
   const [loading, setLoading] = useState(false);
   const [savingCount, setSavingCount] = useState(0);
+  const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [saveError, setSaveError] = useState("");
+  const [canUndoBulk, setCanUndoBulk] = useState(false);
+  const undoBulkMap = useRef<Record<string, AttendanceStatus>>({});
 
   const loadFacultyOfferings = useCallback(async () => {
     try {
@@ -104,6 +108,8 @@ function FacultyAttendance() {
   const markStudent = useCallback(
     async (student: FacultyRosterStudent, status: AttendanceStatus) => {
       if (!selectedOfferingId || !selectedDate) return;
+      setSaveStatus("saving");
+      setSaveError("");
       try {
         await saveAttendanceRecord({
           studentId: student.studentId,
@@ -112,9 +118,13 @@ function FacultyAttendance() {
           status,
         });
         setAttendanceMap((prev) => ({ ...prev, [student.id]: status }));
-        toast.success(`Attendance marked as ${status}`);
+        setSaveStatus("saved");
+        toast.success(`Attendance saved: ${status}`);
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : "Failed to save attendance");
+        const message = error instanceof Error ? error.message : "Failed to save attendance";
+        setSaveStatus("error");
+        setSaveError(message);
+        toast.error(message);
       }
     },
     [selectedOfferingId, selectedDate],
@@ -143,7 +153,11 @@ function FacultyAttendance() {
     if (!selectedOfferingId || studentList.length === 0) return;
     if (!window.confirm(`Mark all ${studentList.length} displayed students present?`)) return;
 
+    undoBulkMap.current = { ...attendanceMap };
     setSavingCount(studentList.length);
+    setSaveStatus("saving");
+    setSaveError("");
+    setCanUndoBulk(false);
     const results = await Promise.allSettled(
       studentList.map((student) =>
         saveAttendanceRecord({
@@ -166,14 +180,53 @@ function FacultyAttendance() {
       return next;
     });
     if (failed.length === 0) {
+      setSaveStatus("saved");
+      setCanUndoBulk(true);
       toast.success(`All ${studentList.length} students marked present`);
     } else {
+      setSaveStatus("error");
+      setSaveError(
+        `${failed.length} attendance record${failed.length === 1 ? "" : "s"} failed to save`,
+      );
       toast.error(
         `${failed.length} attendance record${failed.length === 1 ? "" : "s"} failed to save`,
       );
     }
     setSavingCount(0);
-  }, [selectedDate, selectedOfferingId, studentList]);
+  }, [attendanceMap, selectedDate, selectedOfferingId, studentList]);
+
+  const undoMarkAll = useCallback(async () => {
+    if (!selectedOfferingId || savingCount > 0) return;
+    const previousMap = undoBulkMap.current;
+    setSavingCount(studentList.length);
+    setSaveStatus("saving");
+    setSaveError("");
+    const results = await Promise.allSettled(
+      studentList.map((student) => {
+        const status = previousMap[student.id] ?? "present";
+        return saveAttendanceRecord({
+          studentId: student.studentId,
+          offeringId: selectedOfferingId,
+          date: selectedDate,
+          status,
+        });
+      }),
+    );
+    const failed = results.filter((result) => result.status === "rejected");
+    if (failed.length === 0) {
+      setAttendanceMap(previousMap);
+      setSaveStatus("saved");
+      setCanUndoBulk(false);
+      toast.success("Bulk attendance change undone");
+    } else {
+      setSaveStatus("error");
+      setSaveError(
+        `${failed.length} attendance record${failed.length === 1 ? "" : "s"} failed to restore`,
+      );
+      toast.error("Could not undo every attendance change");
+    }
+    setSavingCount(0);
+  }, [selectedDate, selectedOfferingId, savingCount, studentList]);
 
   return (
     <div className="space-y-6">
@@ -206,27 +259,38 @@ function FacultyAttendance() {
         </div>
       </div>
 
-      <div className="max-w-full overflow-x-auto pb-1">
-        <div className="flex min-w-max gap-2">
-          {facultyOfferings.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              No subject offerings assigned yet. Offerings are created by the Registrar.
-            </p>
-          ) : (
-            facultyOfferings.map((o) => (
-              <Button
-                key={o.id}
-                variant={selectedOfferingId === o.id ? "default" : "outline"}
-                size="sm"
-                className={selectedOfferingId === o.id ? "border-l-4 border-yellow-300" : ""}
-                onClick={() => setSelectedOfferingId(o.id)}
-              >
-                {o.subjectCode} - {o.subjectTitle}
-              </Button>
-            ))
-          )}
+      {facultyOfferings.length === 0 ? (
+        <p className="text-sm text-muted-foreground">
+          No subject offerings assigned yet. Offerings are created by the Registrar.
+        </p>
+      ) : (
+        <div className="w-full max-w-xl">
+          <label
+            htmlFor="attendance-offering"
+            className="mb-1.5 block text-xs font-medium text-muted-foreground"
+          >
+            Subject Offering
+          </label>
+          <select
+            id="attendance-offering"
+            value={selectedOfferingId ?? ""}
+            onChange={(e) => {
+              setSelectedOfferingId(e.target.value);
+              setCanUndoBulk(false);
+              setSaveStatus("idle");
+              setSaveError("");
+            }}
+            className="w-full rounded-lg border bg-background px-3 py-2.5 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+          >
+            <option value="">Choose a subject</option>
+            {facultyOfferings.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.subjectCode} - {o.subjectTitle} - {o.sectionName || "Section"}
+              </option>
+            ))}
+          </select>
         </div>
-      </div>
+      )}
 
       {selectedOffering && (
         <motion.div
@@ -261,21 +325,58 @@ function FacultyAttendance() {
               ))}
             </div>
             <div className="mb-4 flex items-center justify-between gap-3">
-              <p className="text-xs text-muted-foreground">
-                {savingCount > 0
-                  ? `Saving ${savingCount} attendance changes...`
-                  : "Changes save automatically"}
-              </p>
-              <Button
-                type="button"
-                size="sm"
-                onClick={markAllPresent}
-                disabled={studentList.length === 0 || savingCount > 0}
-                className="gap-2"
-              >
-                <CheckCircle2 className="h-4 w-4" />
-                {savingCount > 0 ? "Saving..." : "Mark All Present"}
-              </Button>
+              <div role="status" aria-live="polite" className="text-xs">
+                {saveStatus === "saving" && (
+                  <span className="text-muted-foreground">Saving...</span>
+                )}
+                {saveStatus === "saved" && (
+                  <span className="font-medium text-green-700">Attendance Saved</span>
+                )}
+                {saveStatus === "error" && (
+                  <span className="text-red-700">
+                    {saveError || "Attendance could not be saved."}
+                  </span>
+                )}
+                {saveStatus === "idle" && (
+                  <span className="text-muted-foreground">Unsaved changes save automatically</span>
+                )}
+              </div>
+              <div className="flex gap-2">
+                {canUndoBulk && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={undoMarkAll}
+                    disabled={savingCount > 0}
+                  >
+                    Undo Mark All
+                  </Button>
+                )}
+                {saveStatus === "error" && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setSaveStatus("idle");
+                      void loadAttendance();
+                    }}
+                  >
+                    Retry
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={markAllPresent}
+                  disabled={studentList.length === 0 || savingCount > 0}
+                  className="gap-2"
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  {savingCount > 0 ? "Saving..." : "Mark All Present"}
+                </Button>
+              </div>
             </div>
 
             <div className="space-y-2">
@@ -319,7 +420,17 @@ function FacultyAttendance() {
                             size="sm"
                             variant={isActive ? "default" : "outline"}
                             onClick={() => markStudent(student, s)}
-                            className={`h-8 gap-1 px-2 text-[11px] ${isActive ? "ring-2 ring-primary/30" : "opacity-80 hover:opacity-100"}`}
+                            className={`h-8 gap-1 px-2 text-[11px] ${
+                              isActive
+                                ? s === "present"
+                                  ? "bg-green-700 text-white ring-2 ring-green-300"
+                                  : s === "late"
+                                    ? "bg-amber-600 text-white ring-2 ring-amber-300"
+                                    : s === "absent"
+                                      ? "bg-red-700 text-white ring-2 ring-red-300"
+                                      : "bg-blue-700 text-white ring-2 ring-blue-300"
+                                : "bg-background opacity-90 hover:opacity-100"
+                            }`}
                             aria-label={`Mark ${student.firstName} ${student.lastName} ${s}`}
                             title={s}
                           >

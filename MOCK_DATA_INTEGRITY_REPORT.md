@@ -1,6 +1,6 @@
 # Mock Data Integrity Report
 
-- Audit date: 2026-12-04T13:43:51.383Z
+- Audit date: 2026-12-07T14:03:40.096Z
 - Dataset marker: `[MOCK-DATA:PIAT-SYSTEM-TEST]`
 - Scope: marked mock students and their related mock sections/offerings
 
@@ -10,7 +10,7 @@
 - Student accounts: 180
 - Curriculum records: 223
 - Subject offerings: 891
-- Enrollments: 4294
+- Enrollments: 4299
 - Grades: 3419
 - Attendance: 2040
 - Academic records: 3345
@@ -36,7 +36,7 @@ The expected value is computed as the count of each section's program/year/semes
 - [PASS] Offerings without students: 0
 - [PASS] Students without subjects: 0
 
-Faculty without mock assignments: 2
+Faculty without mock assignments: 3
 Students with no grades: 1
 Pending incomplete students without subjects (expected scenario): 10
 
@@ -118,6 +118,7 @@ Pending incomplete students without subjects (expected scenario): 10
 | Diploma in Industrial Education (Major in Hotel and Restaurant Services) | 3rd Year | Second Semester | A | 3 | 5.00 | 15 |
 | Diploma in Industrial Education (Major in Hotel and Restaurant Services) | 3rd Year | Second Semester | B | 3 | 5.00 | 15 |
 | Diploma in Industrial Education (Major in Hotel and Restaurant Services) | 3rd Year | Second Semester | C | 3 | 5.00 | 15 |
+| Diploma in Industrial Education (Major in Hotel and Restaurant Services) | 3rd Year | Second Semester | r | 1 | 5.00 | 5 |
 | Diploma in Industrial Education (Major in Hotel and Restaurant Services) | 4th Year | First Semester | A | 3 | 4.00 | 12 |
 | Diploma in Industrial Education (Major in Hotel and Restaurant Services) | 4th Year | First Semester | B | 3 | 4.00 | 12 |
 | Diploma in Industrial Education (Major in Hotel and Restaurant Services) | 4th Year | First Semester | C | 3 | 4.00 | 12 |
@@ -225,6 +226,7 @@ Pending incomplete students without subjects (expected scenario): 10
 | Jerome Obcemea | 46 | 115 | 182 | 84 |
 | Jhay Villamor | 46 | 104 | 183 | 100 |
 | Jose Reyes | 47 | 112 | 183 | 96 |
+| Joyce Cruz | 0 | 0 | 0 | 0 |
 | Justin Gomez | 47 | 115 | 188 | 112 |
 | Katrina Mendoza | 47 | 118 | 205 | 92 |
 | Loraine Cas | 47 | 113 | 177 | 116 |
