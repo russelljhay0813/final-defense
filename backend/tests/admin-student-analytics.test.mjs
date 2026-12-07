@@ -180,14 +180,15 @@ async function createSyntheticRecords() {
         await dbRun(
           db,
           `INSERT INTO subjectOfferings
-            (id, subjectId, academicYearId, semesterId, sectionId, status, createdAt)
-           VALUES (?, ?, ?, ?, ?, 'active', ?)`,
+            (id, subjectId, academicYearId, semesterId, sectionId, facultyId, status, createdAt)
+           VALUES (?, ?, ?, ?, ?, ?, 'active', ?)`,
           [
             `synthetic-offering-${index}`,
             academicContext.subjectId,
             academicContext.academicYearId,
             academicContext.semesterId,
             `synthetic-section-${index}`,
+            academicContext.facultyId,
             Date.now(),
           ],
         );
@@ -281,6 +282,65 @@ async function createSyntheticRecords() {
         ],
       );
     }
+    const additionalGrades = [
+      {
+        userIndex: 1,
+        offeringIndex: 1,
+        period: "overall",
+        type: "overall",
+        grade: 60,
+        status: "finalized",
+      },
+      {
+        userIndex: 2,
+        offeringIndex: 2,
+        period: "overall",
+        type: "overall",
+        grade: 95,
+        status: "submitted",
+      },
+      {
+        userIndex: 3,
+        offeringIndex: 3,
+        period: "prelim",
+        type: "overall",
+        grade: 74,
+        status: "finalized",
+      },
+    ];
+    for (const [index, grade] of additionalGrades.entries()) {
+      await dbRun(
+        db,
+        `INSERT INTO grades
+          (id, studentId, subjectOfferingId, grade, period, type, component, maxPoints, status, submittedAt)
+         VALUES (?, ?, ?, ?, ?, ?, 'Overall', 100, ?, ?)`,
+        [
+          `synthetic-additional-grade-${index}`,
+          syntheticUsers[grade.userIndex].profileId,
+          `synthetic-offering-${grade.offeringIndex}`,
+          grade.grade,
+          grade.period,
+          grade.type,
+          grade.status,
+          Date.now(),
+        ],
+      );
+    }
+    for (const [index, status] of ["present", "late", "absent", "excused"].entries()) {
+      await dbRun(
+        db,
+        `INSERT INTO attendance
+          (id, studentId, subjectOfferingId, date, time, status, updatedAt)
+         VALUES (?, ?, 'synthetic-offering-0', ?, NULL, ?, ?)`,
+        [
+          `synthetic-attendance-${index}`,
+          syntheticUsers[0].profileId,
+          `2026-03-0${index + 1}`,
+          status,
+          Date.now(),
+        ],
+      );
+    }
 
     const approvedApplication = syntheticUsers[6];
     await dbRun(
@@ -353,18 +413,27 @@ before(async () => {
        ORDER BY sequence LIMIT 1`,
       [year.id, values.semester, values.semester, `${values.semester}%`],
     );
-    const subject = await dbGet(db, "SELECT id FROM subjects ORDER BY code LIMIT 1");
+    const subject = await dbGet(db, "SELECT id, units FROM subjects ORDER BY code LIMIT 1");
+    const faculty = await dbGet(
+      db,
+      `SELECT f.id FROM faculty f
+       JOIN users u ON u.id = f.userId
+       WHERE f.status = 'active' AND u.status = 'active'
+       ORDER BY f.id LIMIT 1`,
+    );
     const availablePrograms = await dbAll(
       db,
       "SELECT id, name FROM programs WHERE status = 'active' ORDER BY name LIMIT 3",
     );
-    assert.ok(semester && subject && availablePrograms.length >= 3);
+    assert.ok(semester && subject && faculty && availablePrograms.length >= 3);
     academicContext = {
       academicYearId: year.id,
       academicYear: values.academicYear,
       semesterId: semester.id,
       semester: values.semester,
       subjectId: subject.id,
+      subjectUnits: Number(subject.units),
+      facultyId: faculty.id,
     };
     programs = availablePrograms;
     await closeDatabase(db);
@@ -813,7 +882,7 @@ test("year-level analytics separate enrolled and approved students and match SQL
          SELECT 1 FROM grades g
          WHERE g.studentId = population.studentId
            AND g.subjectOfferingId = population.subjectOfferingId
-           AND g.status IN ('submitted', 'finalized')
+           AND g.status = 'finalized'
            AND g.grade BETWEEN 0 AND 100
        )`,
       [academicContext.academicYearId, academicContext.semesterId],
@@ -825,6 +894,56 @@ test("year-level analytics separate enrolled and approved students and match SQL
   assert.equal(afterAddingZeroProgram.status, 200, JSON.stringify(afterAddingZeroProgram.data));
   assert.equal(afterAddingZeroProgram.data.filters.academicYearId, academicContext.academicYearId);
   assert.equal(afterAddingZeroProgram.data.filters.semesterId, academicContext.semesterId);
+  const annualComparisonDatabase = openTestDatabase();
+  let expectedAnnualComparison;
+  try {
+    const annualRows = await dbAll(
+      annualComparisonDatabase,
+      `SELECT ay.code AS label,
+              COUNT(DISTINCT e.studentId) AS distinctStudents,
+              COUNT(DISTINCT e.id) AS subjectEnrollmentRecords
+       FROM academicYears ay
+       LEFT JOIN subjectOfferings o ON o.academicYearId = ay.id AND o.status = 'active'
+       LEFT JOIN enrollments e ON e.subjectOfferingId = o.id
+         AND e.status IN ('enrolled', 'completed')
+       GROUP BY ay.id, ay.code
+       ORDER BY ay.code`,
+    );
+    expectedAnnualComparison = annualRows.map((row, index, rows) => {
+      const previous = rows[index - 1];
+      return {
+        label: row.label,
+        distinctStudents: row.distinctStudents,
+        subjectEnrollmentRecords: row.subjectEnrollmentRecords,
+        studentChange: previous ? row.distinctStudents - previous.distinctStudents : null,
+        studentChangePercent:
+          previous?.distinctStudents > 0
+            ? ((row.distinctStudents - previous.distinctStudents) / previous.distinctStudents) * 100
+            : null,
+        subjectEnrollmentRecordChange: previous
+          ? row.subjectEnrollmentRecords - previous.subjectEnrollmentRecords
+          : null,
+        subjectEnrollmentRecordChangePercent:
+          previous?.subjectEnrollmentRecords > 0
+            ? ((row.subjectEnrollmentRecords - previous.subjectEnrollmentRecords) /
+                previous.subjectEnrollmentRecords) *
+              100
+            : null,
+      };
+    });
+  } finally {
+    await closeDatabase(annualComparisonDatabase);
+  }
+  assert.deepEqual(
+    afterAddingZeroProgram.data.annualComparison.byAcademicYear,
+    expectedAnnualComparison,
+  );
+  assert.match(afterAddingZeroProgram.data.annualComparison.scope, /all semesters/i);
+  assert.ok(
+    afterAddingZeroProgram.data.enrollment.byAcademicYear.every(
+      ({ label }) => label === afterAddingZeroProgram.data.filters.academicYear,
+    ),
+  );
   assert.equal(
     afterAddingZeroProgram.data.enrollment.distinctStudents,
     sqlEnrollmentTotals.distinctStudents,
@@ -929,6 +1048,10 @@ test("year-level analytics separate enrolled and approved students and match SQL
   assert.equal(historicalAnalytics.status, 200, JSON.stringify(historicalAnalytics.data));
   assert.equal(historicalAnalytics.data.filters.academicYearId, historicalContext.academicYearId);
   assert.equal(historicalAnalytics.data.filters.semesterId, historicalContext.semesterId);
+  assert.deepEqual(
+    historicalAnalytics.data.annualComparison.byAcademicYear,
+    afterAddingZeroProgram.data.annualComparison.byAcademicYear,
+  );
   assert.equal(
     historicalAnalytics.data.enrollment.distinctStudents,
     sqlHistoricalEnrollmentTotals.distinctStudents,
@@ -959,6 +1082,33 @@ test("year-level analytics separate enrolled and approved students and match SQL
   assert.equal(
     filteredAnalytics.data.enrollment.subjectEnrollmentRecords,
     sqlScopedEnrollmentTotals.subjectEnrollmentRecords,
+  );
+  assert.deepEqual(
+    filteredAnalytics.data.annualComparison.byAcademicYear.map(({ label, distinctStudents }) => ({
+      label,
+      distinctStudents,
+    })),
+    await (async () => {
+      const database = openTestDatabase();
+      try {
+        return await dbAll(
+          database,
+          `SELECT ay.code AS label, COUNT(DISTINCT e.studentId) AS distinctStudents
+           FROM academicYears ay
+           LEFT JOIN subjectOfferings o ON o.academicYearId = ay.id AND o.status = 'active'
+           LEFT JOIN sections sec ON sec.id = o.sectionId
+             AND sec.programId = ? AND sec.yearLevel = ?
+           LEFT JOIN enrollments e ON e.subjectOfferingId = o.id
+             AND e.status IN ('enrolled', 'completed')
+             AND sec.id IS NOT NULL
+           GROUP BY ay.id, ay.code
+           ORDER BY ay.code`,
+          [scopedSection.programId, scopedSection.yearLevel],
+        );
+      } finally {
+        await closeDatabase(database);
+      }
+    })(),
   );
   assert.equal(
     filteredAnalytics.data.enrollment.byProgram.find(
@@ -992,6 +1142,17 @@ test("year-level analytics separate enrolled and approved students and match SQL
   assert.equal(gradeAnalytics.data.performance.finalAverage, null);
   assert.equal(gradeAnalytics.data.performance.passingRate, 100);
   assert.equal(gradeAnalytics.data.performance.failingRate, 0);
+  assert.equal(gradeAnalytics.data.performance.finalizedStudents, 1);
+  assert.equal(gradeAnalytics.data.performance.passingRecords, 1);
+  assert.equal(gradeAnalytics.data.performance.failingRecords, 0);
+  assert.equal(gradeAnalytics.data.performance.passingStudents, 1);
+  assert.equal(gradeAnalytics.data.performance.failingStudents, 0);
+  const assignedFacultyLoads = gradeAnalytics.data.faculty.workload.filter(
+    (faculty) => faculty.offerings > 0,
+  );
+  assert.equal(assignedFacultyLoads.length, 1);
+  assert.equal(assignedFacultyLoads[0].offerings, 1);
+  assert.equal(assignedFacultyLoads[0].units, academicContext.subjectUnits);
   assert.equal(gradeAnalytics.data.performance.incompleteStudentCount, null);
   assert.equal(
     gradeAnalytics.data.performance.ungradedEnrollmentCount,
@@ -1007,6 +1168,71 @@ test("year-level analytics separate enrolled and approved students and match SQL
     gradeAnalytics.data.performance.gradeDistribution.find(({ label }) => label === "75–79")?.count,
     1,
   );
+  const analyticsForSection = async (sectionIndex) =>
+    request(
+      "GET",
+      `/api/analytics?academicYearId=${academicContext.academicYearId}&semesterId=${academicContext.semesterId}&programId=${programs[0].id}&sectionId=synthetic-section-${sectionIndex}`,
+      undefined,
+      adminToken,
+    );
+  const failingGradeAnalytics = await analyticsForSection(1);
+  assert.equal(failingGradeAnalytics.status, 200, JSON.stringify(failingGradeAnalytics.data));
+  assert.equal(failingGradeAnalytics.data.performance.classAverage, 60);
+  assert.equal(failingGradeAnalytics.data.performance.passingRate, 0);
+  assert.equal(failingGradeAnalytics.data.performance.failingRate, 100);
+  assert.equal(failingGradeAnalytics.data.performance.passingRecords, 0);
+  assert.equal(failingGradeAnalytics.data.performance.failingRecords, 1);
+  assert.equal(failingGradeAnalytics.data.performance.passingStudents, 0);
+  assert.equal(failingGradeAnalytics.data.performance.failingStudents, 1);
+
+  const submittedGradeAnalytics = await analyticsForSection(2);
+  assert.equal(submittedGradeAnalytics.status, 200, JSON.stringify(submittedGradeAnalytics.data));
+  assert.equal(submittedGradeAnalytics.data.performance.gradedRecords, 0);
+  assert.equal(submittedGradeAnalytics.data.performance.finalizedStudents, 0);
+  assert.equal(submittedGradeAnalytics.data.performance.classAverage, null);
+  assert.equal(submittedGradeAnalytics.data.performance.passingRate, null);
+  assert.equal(submittedGradeAnalytics.data.performance.ungradedEnrollmentCount, 1);
+
+  const partialGradeAnalytics = await analyticsForSection(3);
+  assert.equal(partialGradeAnalytics.status, 200, JSON.stringify(partialGradeAnalytics.data));
+  assert.equal(partialGradeAnalytics.data.performance.classAverage, 74);
+  assert.equal(partialGradeAnalytics.data.performance.prelimAverage, 74);
+  assert.equal(partialGradeAnalytics.data.performance.midtermAverage, null);
+  assert.equal(partialGradeAnalytics.data.performance.finalAverage, null);
+  assert.equal(partialGradeAnalytics.data.performance.failingRate, 100);
+  const attendanceForRange = (startDate, endDate) =>
+    request(
+      "GET",
+      `/api/analytics?academicYearId=${academicContext.academicYearId}&semesterId=${academicContext.semesterId}&programId=${programs[0].id}&sectionId=synthetic-section-0&startDate=${startDate}&endDate=${endDate}`,
+      undefined,
+      adminToken,
+    );
+  const presentAttendance = await attendanceForRange("2026-03-01", "2026-03-01");
+  assert.equal(presentAttendance.data.attendance.present, 1);
+  assert.equal(presentAttendance.data.attendance.denominator, 1);
+  assert.equal(presentAttendance.data.attendance.rate, 100);
+
+  const presentAndLateAttendance = await attendanceForRange("2026-03-01", "2026-03-02");
+  assert.equal(presentAndLateAttendance.data.attendance.denominator, 2);
+  assert.equal(presentAndLateAttendance.data.attendance.rate, 100);
+
+  const attendanceWithAbsence = await attendanceForRange("2026-03-01", "2026-03-04");
+  assert.equal(attendanceWithAbsence.data.attendance.present, 1);
+  assert.equal(attendanceWithAbsence.data.attendance.late, 1);
+  assert.equal(attendanceWithAbsence.data.attendance.absent, 1);
+  assert.equal(attendanceWithAbsence.data.attendance.excused, 1);
+  assert.equal(attendanceWithAbsence.data.attendance.denominator, 3);
+  assert.equal(attendanceWithAbsence.data.attendance.rate, (2 / 3) * 100);
+
+  const excusedOnlyAttendance = await attendanceForRange("2026-03-04", "2026-03-04");
+  assert.equal(excusedOnlyAttendance.data.attendance.excused, 1);
+  assert.equal(excusedOnlyAttendance.data.attendance.denominator, 0);
+  assert.equal(excusedOnlyAttendance.data.attendance.rate, null);
+
+  const noAttendance = await attendanceForRange("2099-01-01", "2099-01-01");
+  assert.equal(noAttendance.data.attendance.denominator, 0);
+  assert.equal(noAttendance.data.attendance.rate, null);
+
   const emptyRangeAnalytics = await request(
     "GET",
     `/api/analytics?academicYearId=${academicContext.academicYearId}&semesterId=${academicContext.semesterId}&startDate=2099-01-01&endDate=2099-01-31`,

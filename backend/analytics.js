@@ -1,7 +1,7 @@
 import { all as executeQuery } from "./db.js";
 
 const PASSING_THRESHOLD = 75;
-const VALID_GRADE_STATUSES = new Set(["submitted", "finalized"]);
+const VALID_GRADE_STATUSES = new Set(["finalized"]);
 const GRADE_PERIODS = ["prelim", "midterm", "final"];
 const GRADE_WEIGHTS = { activity: 0.3, quiz: 0.3, exam: 0.4 };
 
@@ -241,6 +241,14 @@ export async function buildAnalytics(db, query) {
     "o.status = 'active'",
   ];
   const enrollmentTrendParams = [];
+  if (academicYear) {
+    enrollmentTrendConditions.push("o.academicYearId = ?");
+    enrollmentTrendParams.push(academicYear.id);
+  }
+  if (semester) {
+    enrollmentTrendConditions.push("o.semesterId = ?");
+    enrollmentTrendParams.push(semester.id);
+  }
   if (program) {
     enrollmentTrendConditions.push("sec.programId = ?");
     enrollmentTrendParams.push(program.id);
@@ -301,6 +309,7 @@ export async function buildAnalytics(db, query) {
     enrollmentBySection,
     enrollmentByPeriod,
     enrollmentByAcademicYear,
+    annualComparisonRows,
     enrollmentTypes,
     offeringStats,
     offeringRows,
@@ -432,6 +441,27 @@ export async function buildAnalytics(db, query) {
        GROUP BY ay.code ORDER BY ay.code`,
       enrollmentTrendParams,
     ),
+    all(
+      db,
+      `SELECT ay.code AS label,
+              COUNT(DISTINCT e.studentId) AS distinctStudents,
+              COUNT(DISTINCT e.id) AS subjectEnrollmentRecords
+       FROM academicYears ay
+       LEFT JOIN (
+         SELECT o.id, o.academicYearId
+         FROM subjectOfferings o
+         JOIN sections sec ON sec.id = o.sectionId
+         WHERE o.status = 'active'
+           ${program ? "AND sec.programId = ?" : ""}
+           ${yearLevel && yearLevel !== "all" ? "AND sec.yearLevel = ?" : ""}
+       ) annualOffering ON annualOffering.academicYearId = ay.id
+       LEFT JOIN enrollments e
+         ON e.subjectOfferingId = annualOffering.id
+         AND e.status IN ('enrolled', 'completed')
+       GROUP BY ay.id, ay.code
+       ORDER BY ay.code`,
+      [...(program ? [program.id] : []), ...(yearLevel && yearLevel !== "all" ? [yearLevel] : [])],
+    ),
     academicYear && semester
       ? all(
           db,
@@ -509,8 +539,8 @@ export async function buildAnalytics(db, query) {
        JOIN sections sec ON sec.id = o.sectionId
        JOIN students s ON s.id = g.studentId
        LEFT JOIN programs p ON p.id = sec.programId
-       WHERE ${offeringWhere}
-         AND g.status IN ('submitted', 'finalized')
+       WHERE ${gradePopulationWhere}
+         AND g.status = 'finalized'
        ORDER BY g.studentId, g.subjectOfferingId, g.period, g.type`,
       offeringParams,
     ),
@@ -520,8 +550,8 @@ export async function buildAnalytics(db, query) {
        FROM enrollments e
        JOIN subjectOfferings o ON o.id = e.subjectOfferingId
        JOIN sections sec ON sec.id = o.sectionId
-       WHERE ${enrollmentWhere}`,
-      enrollmentParams,
+       WHERE ${gradePopulationWhere}`,
+      offeringParams,
     ),
     all(
       db,
@@ -675,6 +705,13 @@ export async function buildAnalytics(db, query) {
     }))
     .sort((left, right) => right.average - left.average)
     .slice(0, 5);
+  const studentGradeAverages = [...studentsByGrade.values()].map((student) =>
+    average(student.grades),
+  );
+  const passingRecords = grades.filter((grade) => grade >= PASSING_THRESHOLD).length;
+  const failingRecords = grades.length - passingRecords;
+  const passingStudents = studentGradeAverages.filter((grade) => grade >= PASSING_THRESHOLD).length;
+  const failingStudents = studentGradeAverages.length - passingStudents;
   const gradeDistribution = [
     ["90–100", (value) => value >= 90],
     ["85–89", (value) => value >= 85 && value < 90],
@@ -725,6 +762,28 @@ export async function buildAnalytics(db, query) {
     }))
     .filter((row) => row.submitted);
   const firstTerm = enrollmentTypes[0] || {};
+  const annualComparison = annualComparisonRows.map((row, index, rows) => {
+    const previous = rows[index - 1];
+    const distinctStudents = Number(row.distinctStudents || 0);
+    const subjectEnrollmentRecords = Number(row.subjectEnrollmentRecords || 0);
+    const previousStudents = previous ? Number(previous.distinctStudents || 0) : null;
+    const previousRecords = previous ? Number(previous.subjectEnrollmentRecords || 0) : null;
+    return {
+      label: row.label,
+      distinctStudents,
+      subjectEnrollmentRecords,
+      studentChange: previous ? distinctStudents - previousStudents : null,
+      studentChangePercent:
+        previousStudents > 0
+          ? ((distinctStudents - previousStudents) / previousStudents) * 100
+          : null,
+      subjectEnrollmentRecordChange: previous ? subjectEnrollmentRecords - previousRecords : null,
+      subjectEnrollmentRecordChangePercent:
+        previousRecords > 0
+          ? ((subjectEnrollmentRecords - previousRecords) / previousRecords) * 100
+          : null,
+    };
+  });
   const filterOptionsResult = filterOptions;
   const selectedFilters = {
     academicYearId: academicYear?.id ?? "all",
@@ -759,6 +818,11 @@ export async function buildAnalytics(db, query) {
       totalEnrolledStudents: Number(totals.students || 0),
       subjectEnrollmentRecords: Number(totals.records || 0),
       activeOfferings: Number(offeringSummary.total || 0),
+    },
+    annualComparison: {
+      scope:
+        "Full academic years across all semesters. Program and year-level filters apply; selected year, semester, section, and date range do not.",
+      byAcademicYear: annualComparison,
     },
     students: {
       byProgram: groupBy(enrollmentByProgram),
@@ -809,13 +873,14 @@ export async function buildAnalytics(db, query) {
         gradedRecords: values.length,
       })),
       gradeDistribution,
-      passingRate: grades.length
-        ? (grades.filter((grade) => grade >= PASSING_THRESHOLD).length / grades.length) * 100
-        : null,
-      failingRate: grades.length
-        ? (grades.filter((grade) => grade < PASSING_THRESHOLD).length / grades.length) * 100
-        : null,
+      passingRate: grades.length ? (passingRecords / grades.length) * 100 : null,
+      failingRate: grades.length ? (failingRecords / grades.length) * 100 : null,
       passingThreshold: PASSING_THRESHOLD,
+      passingRecords,
+      failingRecords,
+      finalizedStudents: studentGradeAverages.length,
+      passingStudents,
+      failingStudents,
       prelimAverage: periodAverage(validGrades, "prelim"),
       midtermAverage: periodAverage(validGrades, "midterm"),
       finalAverage: periodAverage(validGrades, "final"),

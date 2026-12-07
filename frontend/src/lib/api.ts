@@ -1283,6 +1283,18 @@ export interface AnalyticsDashboardData {
     subjectEnrollmentRecords: number;
     activeOfferings: number;
   };
+  annualComparison: {
+    scope: string;
+    byAcademicYear: {
+      label: string;
+      distinctStudents: number;
+      subjectEnrollmentRecords: number;
+      studentChange: number | null;
+      studentChangePercent: number | null;
+      subjectEnrollmentRecordChange: number | null;
+      subjectEnrollmentRecordChangePercent: number | null;
+    }[];
+  };
   students: {
     byProgram: AnalyticsChartValue[];
     byYearLevel: AnalyticsChartValue[];
@@ -1320,6 +1332,11 @@ export interface AnalyticsDashboardData {
     incompleteStudentCount: number | null;
     ungradedEnrollmentCount: number;
     gradedRecords: number;
+    finalizedStudents: number;
+    passingRecords: number;
+    failingRecords: number;
+    passingStudents: number;
+    failingStudents: number;
     topStudents: { name: string; average: number }[];
     atRiskStudents: null;
     riskCriteriaAvailable: boolean;
