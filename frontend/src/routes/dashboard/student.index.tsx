@@ -303,12 +303,34 @@ function StudentDashboard() {
       const overallEntries = offeringGrades.filter((grade) => grade.type === "overall");
       const computeGrade = (entries: GradeEntry[]) => {
         if (entries.length === 0) return null;
-        const gradeEntry =
-          entries.find((entry) => entry.status === "finalized" || entry.type === "overall") ??
-          entries[0];
-        if (gradeEntry && gradeEntry.type === "overall") return gradeEntry.grade;
-        const average = entries.reduce((sum, entry) => sum + entry.grade, 0) / entries.length;
-        return Number(average.toFixed(2));
+        const overallEntry = entries.find((entry) => entry.type === "overall");
+        if (overallEntry) return overallEntry.grade;
+
+        const weights = { activity: 0.3, quiz: 0.3, exam: 0.4 } as const;
+        let weightedTotal = 0;
+        let includedWeight = 0;
+        for (const [type, weight] of Object.entries(weights)) {
+          const categoryGrades = entries
+            .filter((entry) => entry.type === type)
+            .map((entry) => Number(entry.grade))
+            .filter(Number.isFinite);
+          if (categoryGrades.length === 0) continue;
+          const average =
+            categoryGrades.reduce((sum, grade) => sum + grade, 0) / categoryGrades.length;
+          weightedTotal += average * weight;
+          includedWeight += weight;
+        }
+        if (includedWeight > 0) return Number((weightedTotal / includedWeight).toFixed(2));
+
+        const fallbackGrades = entries
+          .map((entry) => Number(entry.grade))
+          .filter(Number.isFinite);
+        if (fallbackGrades.length === 0) return null;
+        return Number(
+          (fallbackGrades.reduce((sum, grade) => sum + grade, 0) / fallbackGrades.length).toFixed(
+            2,
+          ),
+        );
       };
       const prelimGrade = computeGrade(prelimEntries);
       const midtermGrade = computeGrade(midtermEntries);
@@ -511,12 +533,9 @@ function StudentDashboard() {
     if (!user?.studentId || !eligibleForReenrollment) return;
     setIsReenrolling(true);
     try {
-      const result = await reenrollStudent(user.studentId, {
+      await reenrollStudent(user.studentId, {
         nextAcademicYear: `${new Date().getFullYear()}-${new Date().getFullYear() + 1}`,
       });
-      if (result?.student) {
-        setStudentProfile(result.student);
-      }
       setEligibleForReenrollment(false);
       // Refresh enrollments after reenrollment
       const newEnrollments = await fetchEnrollments(user.studentId);

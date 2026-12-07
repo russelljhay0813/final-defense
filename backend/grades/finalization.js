@@ -9,8 +9,8 @@ export function buildGradeFinalizationQuery(student, filters = {}) {
   const conditions = ["g.studentId = ?"];
   const params = [String(student?.id || "")];
 
-  conditions.push("g.status != ?");
-  params.push("finalized");
+  conditions.push("g.status = ?");
+  params.push("submitted");
 
   if (filters.period) {
     conditions.push("g.period = ?");
@@ -39,6 +39,7 @@ export function buildGradeFinalizationQuery(student, filters = {}) {
       g.id,
       g.studentId,
       g.subjectOfferingId,
+      g.grade,
       g.period,
       g.status
     FROM grades g

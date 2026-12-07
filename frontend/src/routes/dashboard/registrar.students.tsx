@@ -164,7 +164,15 @@ function RegistrarStudents() {
                 <td className="px-4 py-3 font-medium text-foreground">
                   {s.firstName} {s.lastName}
                 </td>
-                <td className="px-4 py-3 text-muted-foreground">{s.program}</td>
+                <td className="max-w-52 px-4 py-3 text-muted-foreground">
+                  <span
+                    className="block truncate"
+                    title={s.program}
+                    aria-label={`Program: ${s.program}`}
+                  >
+                    {s.program}
+                  </span>
+                </td>
                 <td className="px-4 py-3 text-muted-foreground">{s.yearLevel || "—"}</td>
                 <td className="px-4 py-3 text-muted-foreground">{s.semester || "—"}</td>
                 <td className="px-4 py-3 text-muted-foreground">{s.academicYear || "—"}</td>
@@ -197,7 +205,7 @@ function RegistrarStudents() {
                     </button>
                     <button
                       onClick={() => handleArchive(s)}
-                      className="inline-flex items-center gap-1 rounded-lg bg-destructive/10 px-2 py-1 text-xs font-medium text-destructive hover:bg-destructive/20"
+                      className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium text-foreground hover:bg-muted"
                     >
                       <Archive className="h-3.5 w-3.5" /> Archive
                     </button>

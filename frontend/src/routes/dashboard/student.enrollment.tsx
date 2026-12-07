@@ -4,7 +4,13 @@ import { BookOpen, RefreshCw } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 import { useEnrollments } from "@/lib/enrollment-store";
 import { useGrades } from "@/lib/grades-store";
-import { fetchCurriculum, reenrollStudent } from "@/lib/api";
+import {
+  fetchCurriculum,
+  fetchEligibleFacultyEvaluations,
+  reenrollStudent,
+  type EligibleFacultyEvaluation,
+} from "@/lib/api";
+import { StudentBreadcrumb } from "@/components/StudentBreadcrumb";
 import { Fragment, useState, useEffect } from "react";
 import {
   groupStudentEnrollments,
@@ -29,9 +35,48 @@ function StudentEnrollment() {
   const [curriculumSubjects, setCurriculumSubjects] = useState<
     { code: string; title: string; units: number }[]
   >([]);
+  const [evaluationAssignments, setEvaluationAssignments] = useState<EligibleFacultyEvaluation[]>(
+    [],
+  );
+  const [evaluationError, setEvaluationError] = useState(false);
 
   const program = user?.program || "";
   const terms = groupStudentEnrollments(enrollments);
+  const distinctSections = new Set(
+    terms.flatMap((term) =>
+      term.enrollments
+        .map((enrollment) => enrollment.sectionName)
+        .filter((section): section is string => Boolean(section)),
+    ),
+  );
+  const showSectionColumn = distinctSections.size > 1;
+
+  useEffect(() => {
+    let active = true;
+    fetchEligibleFacultyEvaluations()
+      .then((assignments) => {
+        if (active) setEvaluationAssignments(assignments);
+      })
+      .catch(() => {
+        if (active) setEvaluationError(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const getEvaluationStatus = (subjectOfferingId: string) => {
+    if (evaluationError) return { label: "Unavailable", className: "bg-red-50 text-red-700" };
+    const assignment = evaluationAssignments.find(
+      (item) => item.subjectOfferingId === subjectOfferingId,
+    );
+    if (!assignment) return { label: "Not Open Yet", className: "bg-slate-100 text-slate-600" };
+    if (assignment.completed)
+      return { label: "Completed", className: "bg-green-50 text-green-700" };
+    if (assignment.canSubmit)
+      return { label: "Available", className: "bg-green-100 text-green-700" };
+    return { label: "Not Open Yet", className: "bg-slate-100 text-slate-600" };
+  };
 
   // Check reenrollment eligibility: all enrolled offerings have finalized grades
   useEffect(() => {
@@ -120,44 +165,73 @@ function StudentEnrollment() {
 
   return (
     <div className="space-y-6">
-      <div className="flex justify-end gap-2">
-        {canReenroll && (
+      <StudentBreadcrumb current="Enrollment" />
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="font-heading text-xl font-bold text-foreground">Enrollment</h1>
+          <p className="text-sm text-muted-foreground">
+            Your enrolled subjects and academic term details
+          </p>
+        </div>
+        <div className="flex flex-wrap justify-start gap-2 sm:justify-end">
+          {canReenroll && (
+            <button
+              onClick={() => setShowReenrollModal(true)}
+              className="inline-flex items-center gap-2 rounded-lg border bg-background px-4 py-2 text-sm font-semibold text-foreground hover:bg-muted"
+            >
+              <RefreshCw className="h-4 w-4" /> Apply for Re-enrollment
+            </button>
+          )}
           <button
-            onClick={() => setShowReenrollModal(true)}
-            className="inline-flex items-center gap-2 rounded-lg border bg-background px-4 py-2 text-sm font-semibold text-foreground hover:bg-muted"
+            onClick={() => navigate({ to: "/dashboard/student/grades" })}
+            className="rounded-lg border border-primary/20 bg-background px-4 py-2 text-sm font-semibold text-primary hover:bg-muted"
           >
-            <RefreshCw className="h-4 w-4" /> Apply for Re-enrollment
+            Student&apos;s Grade
           </button>
-        )}
-        <button
-          onClick={() => navigate({ to: "/dashboard/student/grades" })}
-          className="rounded-lg bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground hover:bg-primary/90"
-        >
-          Student&apos;s Grade
-        </button>
+        </div>
       </div>
 
+      {terms.length > 0 && (
+        <div className="grid gap-2 sm:grid-cols-2">
+          {terms.map((term) => (
+            <div
+              key={term.key}
+              className="flex items-center justify-between rounded-lg border bg-card px-4 py-3 shadow-sm"
+            >
+              <span className="text-xs text-muted-foreground">
+                {term.semester} · {term.academicYear}
+              </span>
+              <span className="rounded-full bg-primary/10 px-3 py-1 text-sm font-bold text-primary">
+                {term.totalUnits} Total Enrolled Units
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
       <div className="overflow-hidden rounded-lg border bg-card">
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[1120px] border-collapse text-xs">
-            <thead className="bg-primary text-left text-[13px] font-semibold text-primary-foreground">
+        <div className="max-h-[520px] overflow-auto">
+          <table className="w-full min-w-[980px] border-collapse text-xs">
+            <thead className="sticky top-0 z-20 bg-primary/90 text-left text-[13px] font-semibold text-primary-foreground shadow-sm">
               <tr>
                 <th className="px-4 py-3">Units</th>
                 <th className="px-4 py-3">Subject Code</th>
                 <th className="px-4 py-3">Description</th>
-                <th className="px-4 py-3">Section</th>
+                {showSectionColumn && <th className="px-4 py-3">Section</th>}
                 <th className="px-4 py-3">Time</th>
                 <th className="px-4 py-3">Room</th>
                 <th className="px-4 py-3">Instructor</th>
                 <th className="px-4 py-3 text-center">Evaluation Form</th>
-                <th className="px-4 py-3 text-center">Others</th>
                 <th className="px-4 py-3 text-center">Remarks</th>
               </tr>
             </thead>
             <tbody>
               {terms.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="px-4 py-12 text-center text-sm text-muted-foreground">
+                  <td
+                    colSpan={showSectionColumn ? 9 : 8}
+                    className="px-4 py-12 text-center text-sm text-muted-foreground"
+                  >
                     No subject offerings enrolled yet. Contact your faculty or registrar for
                     enrollment.
                   </td>
@@ -166,12 +240,15 @@ function StudentEnrollment() {
                 terms.map((term) => (
                   <Fragment key={term.key}>
                     <tr className="bg-primary/10 text-primary">
-                      <td colSpan={10} className="px-4 py-2 italic">
+                      <td colSpan={showSectionColumn ? 9 : 8} className="px-4 py-2 font-medium">
                         {studentEnrollmentTermLabel(term)}
                       </td>
                     </tr>
-                    {term.enrollments.map((enrollment) => (
-                      <tr key={enrollment.id} className="border-b border-slate-200 last:border-0">
+                    {term.enrollments.map((enrollment, index) => (
+                      <tr
+                        key={enrollment.id}
+                        className={`border-b border-slate-200 text-sm ${index % 2 === 0 ? "bg-background" : "bg-slate-50/70"} hover:bg-primary/5`}
+                      >
                         <td className="px-4 py-3 text-center">{enrollment.units ?? 0}</td>
                         <td className="px-4 py-3 font-medium text-slate-900">
                           {enrollment.subjectCode || "—"}
@@ -179,20 +256,35 @@ function StudentEnrollment() {
                         <td className="max-w-[260px] truncate px-4 py-3">
                           {enrollment.subjectTitle || "—"}
                         </td>
-                        <td className="px-4 py-3">{enrollment.sectionName || "—"}</td>
+                        {showSectionColumn && (
+                          <td className="px-4 py-3">{enrollment.sectionName || "—"}</td>
+                        )}
                         <td className="px-4 py-3">{enrollment.schedule || "TBA"}</td>
                         <td className="px-4 py-3">{enrollment.room || "TBA"}</td>
                         <td className="px-4 py-3">{enrollment.facultyName || "TBA"}</td>
-                        <td className="px-4 py-3 text-center text-red-500">Unavailable</td>
-                        <td className="px-4 py-3 text-center">--</td>
+                        <td className="px-4 py-3 text-center">
+                          {(() => {
+                            const status = getEvaluationStatus(enrollment.subjectOfferingId);
+                            return (
+                              <span
+                                className={`inline-flex rounded-full px-2.5 py-1 text-[11px] font-semibold ${status.className}`}
+                              >
+                                {status.label}
+                              </span>
+                            );
+                          })()}
+                        </td>
                         <td className="px-4 py-3 text-center font-semibold text-emerald-500">
                           {enrollment.status === "completed" ? "Completed" : "Confirmed"}
                         </td>
                       </tr>
                     ))}
                     <tr>
-                      <td colSpan={10} className="px-4 py-3 font-semibold text-slate-900">
-                        Semestral Total Units: {term.totalUnits}
+                      <td
+                        colSpan={showSectionColumn ? 9 : 8}
+                        className="bg-primary/5 px-4 py-3 text-right font-semibold text-slate-900"
+                      >
+                        Total Enrolled Units: {term.totalUnits}
                       </td>
                     </tr>
                   </Fragment>

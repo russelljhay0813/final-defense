@@ -93,6 +93,7 @@ const roleNavItems: Record<UserRole, NavItem[]> = {
     { title: "Faculty Assignment", url: "/dashboard/registrar/faculty", icon: Users },
     { title: "Academic Records", url: "/dashboard/registrar/records", icon: FileText },
     { title: "Reports", url: "/dashboard/registrar/reports", icon: PieChart },
+    { title: "Analytics", url: "/dashboard/registrar/analytics", icon: BarChart3 },
     {
       title: "Evaluation Monitoring",
       url: "/dashboard/registrar/evaluations",
@@ -197,8 +198,8 @@ export function AppSidebar() {
                       isActive={active}
                       className={
                         active
-                          ? "border-l-2 border-sidebar-primary text-sidebar-primary-foreground"
-                          : "text-sidebar-foreground/80"
+                          ? "border-l-4 border-white bg-sidebar-accent text-sidebar-primary-foreground"
+                          : "border-l-4 border-transparent text-sidebar-foreground/80 hover:text-sidebar-primary-foreground"
                       }
                     >
                       <Link

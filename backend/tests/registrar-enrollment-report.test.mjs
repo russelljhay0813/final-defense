@@ -85,6 +85,11 @@ function enrollmentReport(filters = {}, token = adminToken) {
   return request(`/api/reports/enrollment${params.size ? `?${params.toString()}` : ""}`, token);
 }
 
+function facultyLoadReport(filters = {}, token = adminToken) {
+  const params = new URLSearchParams(filters);
+  return request(`/api/reports/faculty-load${params.size ? `?${params.toString()}` : ""}`, token);
+}
+
 async function waitForBackend() {
   const deadline = Date.now() + 30000;
   while (Date.now() < deadline) {
@@ -304,6 +309,8 @@ async function insertAcademicFixtures(db) {
     inactiveProgramId,
     programZeroName,
     inactiveProgramName,
+    studentNumber: studentNumbers[0],
+    currentOfferingId: `${prefix}-offering-0`,
     studentUserId: userIds[0],
     currentYearCode: `${prefix}-AY`,
   };
@@ -497,12 +504,109 @@ test("current-term default excludes historical enrolled records and empty filter
   assert.deepEqual(empty.data.bySemester, {});
 });
 
+test("faculty load counts distinct active offerings and their actual units within selected terms", async () => {
+  const db = openTestDatabase();
+  const prefix = `faculty-load-${crypto.randomUUID()}`;
+  const timestamp = Date.now();
+  const userId = `${prefix}-user`;
+  const facultyId = `${prefix}-faculty`;
+  const subject = await dbGet(db, "SELECT id, units FROM subjects ORDER BY id LIMIT 1");
+  try {
+    await dbRun(
+      db,
+      `INSERT INTO users
+        (id, userId, username, email, password, firstName, lastName, role, status, createdAt)
+       VALUES (?, ?, ?, ?, 'fixture-password-hash', 'Fixture', 'Faculty', 'faculty', 'active', ?)`,
+      [userId, `${prefix}-login`, `${prefix}-username`, `${prefix}@example.test`, timestamp],
+    );
+    await dbRun(
+      db,
+      `INSERT INTO faculty
+        (id, userId, employeeId, firstName, lastName, email, status, createdAt)
+       VALUES (?, ?, ?, 'Fixture', 'Faculty', ?, 'active', ?)`,
+      [facultyId, userId, `${prefix}-employee`, `${prefix}@example.test`, timestamp],
+    );
+
+    const offerings = [
+      { year: fixture.yearId, semester: fixture.semesterOneId, status: "active" },
+      { year: fixture.yearId, semester: fixture.semesterOneId, status: "active" },
+      { year: fixture.historicalYearId, semester: fixture.historicalSemesterId, status: "active" },
+      { year: fixture.yearId, semester: fixture.semesterOneId, status: "inactive" },
+    ];
+    for (const [index, offering] of offerings.entries()) {
+      const sectionId = `${prefix}-section-${index}`;
+      await dbRun(
+        db,
+        `INSERT INTO sections
+          (id, code, name, programId, yearLevel, semesterId, academicYearId, status, createdAt)
+         VALUES (?, ?, ?, ?, '1st Year', ?, ?, 'active', ?)`,
+        [
+          sectionId,
+          `${prefix}-section-code-${index}`,
+          `${prefix} Section ${index}`,
+          fixture.programAId,
+          offering.semester,
+          offering.year,
+          timestamp + index,
+        ],
+      );
+      await dbRun(
+        db,
+        `INSERT INTO subjectOfferings
+          (id, subjectId, academicYearId, semesterId, sectionId, facultyId, status, createdAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          `${prefix}-offering-${index}`,
+          subject.id,
+          offering.year,
+          offering.semester,
+          sectionId,
+          facultyId,
+          offering.status,
+          timestamp + index,
+        ],
+      );
+    }
+  } finally {
+    await closeDatabase(db);
+  }
+
+  const currentTerm = await facultyLoadReport();
+  assert.equal(currentTerm.status, 200, JSON.stringify(currentTerm.data));
+  const currentFaculty = currentTerm.data.find((row) => row.facultyId === userId);
+  assert.deepEqual(
+    { subjectCount: currentFaculty.subjectCount, totalUnits: currentFaculty.totalUnits },
+    { subjectCount: 2, totalUnits: Number(subject.units) * 2 },
+  );
+
+  const allTerms = await facultyLoadReport({ academicYearId: "all", semesterId: "all" });
+  assert.equal(allTerms.status, 200, JSON.stringify(allTerms.data));
+  const allTermFaculty = allTerms.data.find((row) => row.facultyId === userId);
+  assert.equal(allTermFaculty.subjectCount, 3);
+  assert.equal(allTermFaculty.totalUnits, Number(subject.units) * 3);
+
+  const historical = await facultyLoadReport({
+    academicYearId: fixture.historicalYearId,
+    semesterId: fixture.historicalSemesterId,
+  });
+  assert.equal(historical.status, 200);
+  const historicalFaculty = historical.data.find((row) => row.facultyId === userId);
+  assert.equal(historicalFaculty.subjectCount, 1);
+  assert.equal(historicalFaculty.totalUnits, Number(subject.units));
+});
+
 test("report authorization remains limited to administrators and registrars", async () => {
   assert.equal((await request("/api/reports/enrollment")).status, 401);
   assert.equal((await enrollmentReport({}, studentToken)).status, 403);
   assert.equal((await enrollmentReport({}, registrarToken)).status, 200);
+  assert.equal((await facultyLoadReport({}, studentToken)).status, 403);
+  assert.equal((await facultyLoadReport({}, registrarToken)).status, 200);
 
-  for (const route of ["/api/reports/students", "/api/reports/curriculum"]) {
+  for (const route of [
+    "/api/reports/students",
+    "/api/reports/curriculum",
+    "/api/reports/faculty-load",
+  ]) {
     const response = await request(route, registrarToken);
     assert.equal(response.status, 200, `${route}: ${JSON.stringify(response.data)}`);
     assert.ok(Array.isArray(response.data));
@@ -539,4 +643,44 @@ test("academic metadata and dashboard counts remain consistent with distinct cur
   const registrarDashboard = await request("/api/dashboard/registrar", registrarToken);
   assert.equal(registrarDashboard.status, 200);
   assert.equal(registrarDashboard.data.activeStudents, expectedEligibleStudents);
+});
+
+test("registrar activity descriptions resolve records without exposing raw details", async () => {
+  const db = openTestDatabase();
+  const actor = await dbGet(db, "SELECT id FROM users WHERE role = 'admin' LIMIT 1");
+  const student = await dbGet(db, "SELECT firstName, lastName FROM students WHERE studentId = ?", [
+    fixture.studentNumber,
+  ]);
+  const subject = await dbGet(
+    db,
+    `SELECT sub.code
+     FROM subjectOfferings offering
+     JOIN subjects sub ON sub.id = offering.subjectId
+     WHERE offering.id = ?`,
+    [fixture.currentOfferingId],
+  );
+  const rawDetails = `${fixture.studentNumber} / ${fixture.currentOfferingId} / 2026-12-07 -> present`;
+  const activityTimestamp = new Date(Date.now() + 60000).toISOString();
+  await dbRun(
+    db,
+    `INSERT INTO activityLogs (id, actorId, actorName, action, details, role, createdAt)
+     VALUES (?, ?, 'registrar', 'Created attendance', ?, 'registrar', ?)`,
+    [crypto.randomUUID(), actor.id, rawDetails, activityTimestamp],
+  );
+  await closeDatabase(db);
+
+  const dashboard = await request("/api/dashboard/registrar", registrarToken);
+  assert.equal(dashboard.status, 200);
+  const activity = dashboard.data.recentActivities.find((item) =>
+    item.message.includes(fixture.studentNumber),
+  );
+  assert.ok(activity, JSON.stringify(dashboard.data.recentActivities));
+  assert.equal(
+    activity.message,
+    `${student.firstName} ${student.lastName} (${fixture.studentNumber}) was marked Present for ${subject.code}.`,
+  );
+  assert.ok(activity.actor);
+  assert.equal(activity.date, activityTimestamp);
+  assert.equal(JSON.stringify(dashboard.data).includes(rawDetails), false);
+  assert.equal(JSON.stringify(dashboard.data).includes(fixture.currentOfferingId), false);
 });

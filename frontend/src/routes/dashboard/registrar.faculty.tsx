@@ -7,6 +7,8 @@ import {
   fetchUsers as fetchFacultyUsers,
   fetchSubjectOfferings,
   updateSubjectOffering,
+  fetchAcademicMetadata,
+  type AcademicMetadata,
 } from "@/lib/api";
 import type { UserAccount } from "@/lib/api";
 import { toast } from "sonner";
@@ -49,15 +51,40 @@ function RegistrarFaculty() {
   const [reassignModal, setReassignModal] = useState(false);
   const [reassignOffering, setReassignOffering] = useState<any | null>(null);
   const [newFacultyId, setNewFacultyId] = useState("");
+  const [unassignedOnly, setUnassignedOnly] = useState(false);
+  const [viewingFaculty, setViewingFaculty] = useState<UserAccount | null>(null);
+  const [academicMetadata, setAcademicMetadata] = useState<AcademicMetadata | null>(null);
+  const [academicYearId, setAcademicYearId] = useState("all");
+  const [semesterId, setSemesterId] = useState("all");
 
   const loadData = async () => {
     try {
-      const [f, o] = await Promise.all([fetchFacultyUsers("faculty"), fetchSubjectOfferings()]);
+      const [f, o] = await Promise.all([
+        fetchFacultyUsers("faculty"),
+        fetchSubjectOfferings(),
+      ]);
       setFaculty(f);
       setOfferings(o);
-    } catch {
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to load faculty assignments");
       setFaculty([]);
       setOfferings([]);
+      return;
+    }
+
+    try {
+      const metadata = await fetchAcademicMetadata();
+      setAcademicMetadata(metadata);
+      if (metadata.currentContext) {
+        const context = metadata.currentContext;
+        setAcademicYearId((current) =>
+          current === "all" ? context.academicYearId : current,
+        );
+        setSemesterId((current) => (current === "all" ? context.semesterId : current));
+      }
+    } catch (err) {
+      setAcademicMetadata(null);
+      toast.error(err instanceof Error ? err.message : "Failed to load academic term filters");
     }
   };
 
@@ -65,10 +92,19 @@ function RegistrarFaculty() {
     loadData();
   }, []);
 
+  const selectedTermOfferings = offerings.filter(
+    (o) =>
+      o.status === "active" &&
+      (academicYearId === "all" || o.academicYearId === academicYearId) &&
+      (semesterId === "all" || o.semesterId === semesterId),
+  );
   const getFacultyOfferings = (facultyId: string) =>
-    offerings.filter((o) => o.facultyId === facultyId);
+    selectedTermOfferings.filter((o) => o.facultyId === facultyId);
   const getTotalUnits = (facultyId: string) =>
-    getFacultyOfferings(facultyId).reduce((sum, o) => sum + o.units, 0);
+    getFacultyOfferings(facultyId).reduce(
+      (sum, o) => sum + (Number.isFinite(Number(o.units)) ? Number(o.units) : 0),
+      0,
+    );
 
   const filteredFaculty = faculty.filter((f) => {
     const q = search.toLowerCase();
@@ -151,7 +187,12 @@ function RegistrarFaculty() {
     setReassignModal(true);
   };
 
-  const unassignedOfferings = offerings.filter((o) => !o.facultyId);
+  const unassignedOfferings = selectedTermOfferings.filter((o) => !o.facultyId);
+  const academicSemesters =
+    academicYearId === "all"
+      ? (academicMetadata?.semesters ?? [])
+      : (academicMetadata?.semesters.filter((semester) => semester.academicYearId === academicYearId) ??
+        []);
   const availableOfferingPool = offerings.filter((o) => o.status === "active");
   const availableAcademicYears = Array.from(
     new Set(availableOfferingPool.map((o) => o.academicYearCode).filter(Boolean)),
@@ -237,21 +278,130 @@ function RegistrarFaculty() {
           </p>
         </div>
         <div className="rounded-xl border bg-card p-4 shadow-sm">
-          <p className="text-xs text-muted-foreground">Total Subject Offerings</p>
-          <p className="mt-1 font-heading text-2xl font-bold text-foreground">{offerings.length}</p>
+          <p className="text-xs text-muted-foreground">Active Offerings in Selected Term</p>
+          <p className="mt-1 font-heading text-2xl font-bold text-foreground">
+            {selectedTermOfferings.length}
+          </p>
         </div>
       </div>
 
-      <div className="relative max-w-md">
-        <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-        <input
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search by faculty name or ID..."
-          className="w-full rounded-lg border bg-card py-2 pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-accent"
-        />
+      <div className="grid gap-3 rounded-xl border bg-card p-4 sm:grid-cols-2">
+        <label className="grid gap-1 text-xs font-medium text-muted-foreground">
+          Academic year
+          <select
+            aria-label="Faculty assignments academic year"
+            value={academicYearId}
+            onChange={(event) => {
+              const nextYearId = event.target.value;
+              setAcademicYearId(nextYearId);
+              if (
+                nextYearId !== "all" &&
+                !academicMetadata?.semesters.some(
+                  (semester) =>
+                    semester.id === semesterId && semester.academicYearId === nextYearId,
+                )
+              ) {
+                setSemesterId("all");
+              }
+            }}
+            className="rounded-md border bg-background px-3 py-2 text-sm text-foreground"
+          >
+            <option value="all">All academic years</option>
+            {academicMetadata?.years.map((year) => (
+              <option key={year.id} value={year.id}>
+                {year.code}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="grid gap-1 text-xs font-medium text-muted-foreground">
+          Semester
+          <select
+            aria-label="Faculty assignments semester"
+            value={semesterId}
+            onChange={(event) => setSemesterId(event.target.value)}
+            className="rounded-md border bg-background px-3 py-2 text-sm text-foreground"
+          >
+            <option value="all">All semesters</option>
+            {academicSemesters.map((semester) => (
+              <option key={semester.id} value={semester.id}>
+                {semester.name}
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
 
+      <div className="flex flex-wrap items-center gap-3">
+        {!unassignedOnly && (
+          <div className="relative max-w-md flex-1">
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search by faculty name or ID..."
+              className="w-full rounded-lg border bg-card py-2 pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-accent"
+            />
+          </div>
+        )}
+        <button
+          type="button"
+          aria-pressed={unassignedOnly}
+          onClick={() => setUnassignedOnly((current) => !current)}
+          className={`rounded-lg border px-3 py-2 text-sm font-medium ${unassignedOnly ? "border-accent bg-accent/10 text-accent" : "text-foreground hover:bg-muted"}`}
+        >
+          {unassignedOnly ? "View Faculty" : `View Unassigned Only (${unassignedOfferings.length})`}
+        </button>
+      </div>
+
+      {unassignedOnly ? (
+        <div className="overflow-x-auto rounded-xl border bg-card shadow-sm">
+          <table className="w-full min-w-[800px] text-sm">
+            <thead>
+              <tr className="border-b bg-muted/50">
+                <th className="px-4 py-3 text-left font-medium text-muted-foreground">Subject</th>
+                <th className="px-4 py-3 text-left font-medium text-muted-foreground">Program</th>
+                <th className="px-4 py-3 text-left font-medium text-muted-foreground">Year / Section</th>
+                <th className="px-4 py-3 text-left font-medium text-muted-foreground">Term</th>
+                <th className="px-4 py-3 text-left font-medium text-muted-foreground">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {unassignedOfferings.map((offering) => (
+                <tr key={offering.id} className="border-b last:border-0">
+                  <td className="px-4 py-3">
+                    <span className="font-medium">{offering.subjectCode}</span>
+                    <span className="ml-2 text-muted-foreground">{offering.subjectTitle}</span>
+                  </td>
+                  <td className="px-4 py-3 text-muted-foreground">{offering.programName}</td>
+                  <td className="px-4 py-3 text-muted-foreground">
+                    {offering.yearLevel} / {offering.sectionName}
+                  </td>
+                  <td className="px-4 py-3 text-muted-foreground">
+                    {offering.academicYearCode} / {offering.semesterName}
+                  </td>
+                  <td className="px-4 py-3">
+                    <button
+                      type="button"
+                      onClick={() => openReassignModal(offering)}
+                      className="rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground"
+                    >
+                      Assign Faculty
+                    </button>
+                  </td>
+                </tr>
+              ))}
+              {unassignedOfferings.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="px-4 py-8 text-center text-muted-foreground">
+                    No unassigned active offerings in this term.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      ) : (
       <div className="rounded-xl border bg-card shadow-sm overflow-hidden">
         <table className="w-full text-sm">
           <thead>
@@ -287,18 +437,22 @@ function RegistrarFaculty() {
                   </td>
                   <td className="px-4 py-3 text-muted-foreground">{f.program || "—"}</td>
                   <td className="px-4 py-3">
-                    <div className="flex flex-wrap gap-1">
+                    <div className="flex items-center gap-2">
                       {assigned.length === 0 ? (
                         <span className="text-xs text-muted-foreground">None</span>
                       ) : (
-                        assigned.map((o) => (
-                          <span
-                            key={o.id}
-                            className="rounded-full bg-accent/10 px-2 py-0.5 text-xs font-medium text-accent"
-                          >
-                            {o.subjectCode}
+                        <>
+                          <span className="text-sm text-foreground">
+                            {assigned.length} {assigned.length === 1 ? "Subject" : "Subjects"} Assigned
                           </span>
-                        ))
+                          <button
+                            type="button"
+                            onClick={() => setViewingFaculty(f)}
+                            className="text-xs font-medium text-accent hover:underline"
+                          >
+                            View List
+                          </button>
+                        </>
                       )}
                     </div>
                   </td>
@@ -326,6 +480,7 @@ function RegistrarFaculty() {
           </tbody>
         </table>
       </div>
+      )}
 
       <Dialog open={assignModal} onOpenChange={setAssignModal}>
         <DialogContent className="max-w-3xl">
@@ -414,9 +569,9 @@ function RegistrarFaculty() {
       <Dialog open={reassignModal} onOpenChange={setReassignModal}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Reassign Subject Offering</DialogTitle>
+            <DialogTitle>Assign Faculty to Offering</DialogTitle>
             <DialogDescription>
-              Reassign {reassignOffering?.subjectCode} to a different faculty member
+              Assign {reassignOffering?.subjectCode} to a faculty member.
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 py-4">
@@ -442,6 +597,56 @@ function RegistrarFaculty() {
             </Button>
             <Button onClick={handleReassign} disabled={!newFacultyId}>
               Reassign
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(viewingFaculty)}
+        onOpenChange={(open) => !open && setViewingFaculty(null)}
+      >
+        <DialogContent className="max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>
+              Assigned Offerings — {viewingFaculty?.firstName} {viewingFaculty?.lastName}
+            </DialogTitle>
+            <DialogDescription>
+              Active assignments for the selected academic year and semester.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="max-h-[60vh] overflow-y-auto rounded-lg border">
+            {viewingFaculty &&
+            getFacultyOfferings(viewingFaculty.facultyId || viewingFaculty.id).length > 0 ? (
+              <ul className="divide-y">
+                {getFacultyOfferings(viewingFaculty.facultyId || viewingFaculty.id).map(
+                  (offering) => (
+                    <li key={offering.id} className="grid gap-1 p-3 text-sm sm:grid-cols-2">
+                      <p className="font-medium text-foreground">
+                        {offering.subjectCode} — {offering.subjectTitle}
+                      </p>
+                      <p className="text-muted-foreground">
+                        {offering.programName} · {offering.yearLevel} · {offering.sectionName}
+                      </p>
+                      <p className="text-muted-foreground">
+                        {offering.academicYearCode} · {offering.semesterName}
+                      </p>
+                      <p className="text-muted-foreground">
+                        {offering.schedule || "Schedule not set"}
+                      </p>
+                    </li>
+                  ),
+                )}
+              </ul>
+            ) : (
+              <p className="p-6 text-center text-sm text-muted-foreground">
+                No active offerings assigned.
+              </p>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setViewingFaculty(null)}>
+              Close
             </Button>
           </DialogFooter>
         </DialogContent>

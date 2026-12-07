@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
-import { FileText, Users, BookOpen, GraduationCap, Download } from "lucide-react";
+import { FileText, Users, BookOpen, GraduationCap, Download, Loader2 } from "lucide-react";
 import {
   Bar,
   BarChart,
@@ -26,6 +26,9 @@ import {
   type EnrollmentReport,
   type EnrollmentReportFilters,
   type EnrollmentReportStatus,
+  type FacultyLoadReportEntry,
+  type StudentReportEntry,
+  type CurriculumReportEntry,
 } from "@/lib/api";
 
 type ReportType = "enrollment" | "faculty" | "students" | "curriculum";
@@ -53,22 +56,38 @@ function RegistrarReports() {
   const [metadataReady, setMetadataReady] = useState(false);
   const [metadataError, setMetadataError] = useState<string | null>(null);
   const [reportError, setReportError] = useState<string | null>(null);
-  const [facultyData, setFacultyData] = useState<any[]>([]);
-  const [studentsData, setStudentsData] = useState<any[]>([]);
-  const [curriculumData, setCurriculumData] = useState<any[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [facultyFilters, setFacultyFilters] = useState<{
+    academicYearId?: string;
+    semesterId?: string;
+  }>({});
+  const [facultyData, setFacultyData] = useState<FacultyLoadReportEntry[]>([]);
+  const [studentsData, setStudentsData] = useState<StudentReportEntry[]>([]);
+  const [curriculumData, setCurriculumData] = useState<CurriculumReportEntry[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [metadataRetryKey, setMetadataRetryKey] = useState(0);
+  const [reportRetryKey, setReportRetryKey] = useState(0);
 
   const canViewReports = user?.role === "admin" || user?.role === "registrar";
 
   useEffect(() => {
     if (isHydrated && !canViewReports) {
-      navigate({ to: `/dashboard/${user?.role || "student"}` as any });
+      const destination =
+        user?.role === "admin"
+          ? "/dashboard/admin"
+          : user?.role === "faculty"
+            ? "/dashboard/faculty"
+            : user?.role === "registrar"
+              ? "/dashboard/registrar"
+              : "/dashboard/student";
+      navigate({ to: destination });
     }
   }, [canViewReports, isHydrated, navigate, user?.role]);
 
   useEffect(() => {
     if (!canViewReports) return;
     let cancelled = false;
+    setMetadataReady(false);
+    setMetadataError(null);
     fetchAcademicMetadata()
       .then((metadata) => {
         if (cancelled) return;
@@ -81,12 +100,15 @@ function RegistrarReports() {
             semesterId: currentContext.semesterId,
           }));
         }
+        setFacultyFilters((current) => ({
+          academicYearId: current.academicYearId ?? currentContext?.academicYearId ?? "all",
+          semesterId: current.semesterId ?? currentContext?.semesterId ?? "all",
+        }));
       })
       .catch((error: unknown) => {
+        console.error("Failed to load report filters.", error);
         if (!cancelled) {
-          setMetadataError(
-            error instanceof Error ? error.message : "Unable to load academic filters.",
-          );
+          setMetadataError("Failed to load report filters. Please try again later.");
         }
       })
       .finally(() => {
@@ -95,7 +117,7 @@ function RegistrarReports() {
     return () => {
       cancelled = true;
     };
-  }, [canViewReports]);
+  }, [canViewReports, metadataRetryKey]);
 
   useEffect(() => {
     if (!canViewReports || !metadataReady || reportType !== "enrollment") return;
@@ -107,10 +129,9 @@ function RegistrarReports() {
         if (!cancelled) setEnrollmentData(data);
       })
       .catch((error: unknown) => {
+        console.error("Failed to load enrollment report.", error);
         if (!cancelled) {
-          setReportError(
-            error instanceof Error ? error.message : "Unable to load the enrollment report.",
-          );
+          setReportError("Failed to load report. Please try again later.");
         }
       })
       .finally(() => {
@@ -119,16 +140,16 @@ function RegistrarReports() {
     return () => {
       cancelled = true;
     };
-  }, [canViewReports, metadataReady, reportType, enrollmentFilters]);
+  }, [canViewReports, metadataReady, reportType, enrollmentFilters, reportRetryKey]);
 
   useEffect(() => {
-    if (!canViewReports || reportType === "enrollment") return;
+    if (!canViewReports || !metadataReady || reportType === "enrollment") return;
     let cancelled = false;
     setLoading(true);
     setReportError(null);
     const loadReport = async () => {
       if (reportType === "faculty") {
-        const data = await fetchReportFacultyLoad();
+        const data = await fetchReportFacultyLoad(facultyFilters);
         if (!cancelled) setFacultyData(data);
       } else if (reportType === "students") {
         const data = await fetchReportStudents();
@@ -140,8 +161,9 @@ function RegistrarReports() {
     };
     loadReport()
       .catch((error: unknown) => {
+        console.error(`Failed to load ${reportType} report.`, error);
         if (!cancelled) {
-          setReportError(error instanceof Error ? error.message : "Unable to load this report.");
+          setReportError("Failed to load report. Please try again later.");
         }
       })
       .finally(() => {
@@ -150,7 +172,7 @@ function RegistrarReports() {
     return () => {
       cancelled = true;
     };
-  }, [canViewReports, reportType]);
+  }, [canViewReports, metadataReady, reportType, facultyFilters, reportRetryKey]);
 
   if (!isHydrated || !canViewReports) return null;
 
@@ -183,6 +205,29 @@ function RegistrarReports() {
       }
       return { ...current, academicYearId, semesterId };
     });
+  };
+
+  const handleFacultyAcademicYearChange = (academicYearId: string) => {
+    setFacultyFilters((current) => {
+      if (academicYearId === "all") {
+        return { academicYearId, semesterId: current.semesterId };
+      }
+      const selectedSemester = academicMetadata?.semesters.find(
+        (semester) => semester.id === current.semesterId,
+      );
+      return {
+        academicYearId,
+        semesterId:
+          selectedSemester && selectedSemester.academicYearId !== academicYearId
+            ? "all"
+            : current.semesterId,
+      };
+    });
+  };
+
+  const handleRetry = () => {
+    setReportError(null);
+    setReportRetryKey((current) => current + 1);
   };
 
   const handleExport = () => {
@@ -362,6 +407,16 @@ function RegistrarReports() {
   const programDistribution = Object.entries(enrollmentData?.byProgram ?? {}).map(
     ([name, value]) => ({ name, students: Number(value) }),
   );
+  const facultyUnitDistribution = facultyData.map((facultyMember) => ({
+    name: facultyMember.name,
+    units: facultyMember.totalUnits,
+  }));
+  const facultySemesters =
+    facultyFilters.academicYearId && facultyFilters.academicYearId !== "all"
+      ? (academicMetadata?.semesters.filter(
+          (semester) => semester.academicYearId === facultyFilters.academicYearId,
+        ) ?? [])
+      : (academicMetadata?.semesters ?? []);
 
   return (
     <div className="space-y-6">
@@ -412,17 +467,80 @@ function RegistrarReports() {
         </div>
       </div>
 
-      {(metadataError || reportError) && (
-        <p className="text-sm text-destructive" role="alert">
-          {reportError ?? metadataError}
-        </p>
+      {metadataError && (
+        <div className="flex flex-wrap items-center gap-3 text-sm text-destructive" role="alert">
+          <span>{metadataError}</span>
+          <button
+            type="button"
+            onClick={() => setMetadataRetryKey((current) => current + 1)}
+            className="rounded-md border px-3 py-1.5 font-medium text-foreground hover:bg-muted"
+          >
+            Retry
+          </button>
+        </div>
       )}
 
       {reportType === "enrollment" && enrollmentFilterControls}
+      {reportType === "faculty" && (
+        <div className="grid gap-3 rounded-xl border bg-card p-5 shadow-sm sm:grid-cols-2">
+          <label className="grid gap-1 text-xs font-medium text-muted-foreground">
+            Academic year
+            <select
+              aria-label="Faculty report academic year"
+              value={facultyFilters.academicYearId ?? "all"}
+              onChange={(event) => handleFacultyAcademicYearChange(event.target.value)}
+              className="rounded-md border bg-background px-3 py-2 text-sm text-foreground"
+            >
+              <option value="all">All academic years</option>
+              {academicMetadata?.years.map((year) => (
+                <option key={year.id} value={year.id}>
+                  {year.code}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="grid gap-1 text-xs font-medium text-muted-foreground">
+            Semester
+            <select
+              aria-label="Faculty report semester"
+              value={facultyFilters.semesterId ?? "all"}
+              onChange={(event) =>
+                setFacultyFilters((current) => ({
+                  ...current,
+                  semesterId: event.target.value,
+                }))
+              }
+              className="rounded-md border bg-background px-3 py-2 text-sm text-foreground"
+            >
+              <option value="all">All semesters</option>
+              {facultySemesters.map((semester) => (
+                <option key={semester.id} value={semester.id}>
+                  {semester.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      )}
 
       {loading ? (
-        <p className="text-sm text-muted-foreground">Loading report...</p>
-      ) : reportType === "enrollment" && enrollmentData ? (
+        <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
+          <Loader2 className="h-4 w-4 animate-spin" /> Generating report...
+        </p>
+      ) : reportError ? (
+        <div className="rounded-xl border border-dashed bg-card p-10 text-center" role="alert">
+          <p className="text-sm text-destructive">{reportError}</p>
+          <button
+            type="button"
+            onClick={handleRetry}
+            className="mt-4 rounded-md border px-4 py-2 text-sm font-medium hover:bg-muted"
+          >
+            Retry
+          </button>
+        </div>
+      ) : reportType === "enrollment" &&
+        enrollmentData &&
+        (enrollmentData.totalEnrolled > 0 || enrollmentData.subjectEnrollments > 0) ? (
         <div className="rounded-xl border bg-card p-5 shadow-sm">
           <div className="grid gap-4 sm:grid-cols-3">
             <div>
@@ -535,41 +653,60 @@ function RegistrarReports() {
           </p>
         </div>
       ) : reportType === "faculty" && facultyData.length > 0 ? (
-        <div className="rounded-xl border bg-card shadow-sm overflow-hidden">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b bg-muted/50">
-                <th className="px-4 py-3 text-left font-medium text-muted-foreground">
-                  Faculty ID
-                </th>
-                <th className="px-4 py-3 text-left font-medium text-muted-foreground">Name</th>
-                <th className="px-4 py-3 text-left font-medium text-muted-foreground">
-                  Assigned Subjects
-                </th>
-                <th className="px-4 py-3 text-left font-medium text-muted-foreground">
-                  Total Units
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {facultyData.map((f, i) => (
-                <motion.tr
-                  key={f.facultyId}
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  transition={{ delay: i * 0.04 }}
-                  className="border-b last:border-0 hover:bg-muted/30"
-                >
-                  <td className="px-4 py-3 font-mono text-xs text-muted-foreground">
-                    {f.facultyId}
-                  </td>
-                  <td className="px-4 py-3 font-medium text-foreground">{f.name}</td>
-                  <td className="px-4 py-3 text-muted-foreground">{f.subjectCount}</td>
-                  <td className="px-4 py-3 text-muted-foreground">{f.totalUnits}</td>
-                </motion.tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="space-y-4">
+          <div className="rounded-xl border bg-card p-5 shadow-sm">
+            <h3 className="mb-2 text-sm font-semibold text-foreground">
+              Faculty teaching units for the selected term
+            </h3>
+            <div className="h-72">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={facultyUnitDistribution} margin={{ left: 4, right: 24 }}>
+                  <CartesianGrid strokeDasharray="3 3" />
+                  <XAxis dataKey="name" tick={{ fontSize: 10 }} />
+                  <YAxis allowDecimals={false} />
+                  <Tooltip />
+                  <Legend />
+                  <Bar dataKey="units" name="Teaching units" fill="#7f1d1d" />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+          <div className="overflow-hidden rounded-xl border bg-card shadow-sm">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b bg-muted/50">
+                  <th className="px-4 py-3 text-left font-medium text-muted-foreground">
+                    Faculty ID
+                  </th>
+                  <th className="px-4 py-3 text-left font-medium text-muted-foreground">Name</th>
+                  <th className="px-4 py-3 text-left font-medium text-muted-foreground">
+                    Assigned Subjects
+                  </th>
+                  <th className="px-4 py-3 text-left font-medium text-muted-foreground">
+                    Total Units
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {facultyData.map((f, i) => (
+                  <motion.tr
+                    key={f.facultyId}
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    transition={{ delay: i * 0.04 }}
+                    className="border-b last:border-0 hover:bg-muted/30"
+                  >
+                    <td className="px-4 py-3 font-mono text-xs text-muted-foreground">
+                      {f.facultyId}
+                    </td>
+                    <td className="px-4 py-3 font-medium text-foreground">{f.name}</td>
+                    <td className="px-4 py-3 text-muted-foreground">{f.subjectCount}</td>
+                    <td className="px-4 py-3 text-muted-foreground">{f.totalUnits}</td>
+                  </motion.tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       ) : reportType === "students" && studentsData.length > 0 ? (
         <div className="rounded-xl border bg-card shadow-sm overflow-hidden">
@@ -648,7 +785,13 @@ function RegistrarReports() {
       ) : (
         <div className="rounded-xl border border-dashed bg-card p-10 text-center">
           <FileText className="mx-auto h-8 w-8 text-muted-foreground" />
-          <p className="mt-2 text-sm text-muted-foreground">Select a report type to view</p>
+          <p className="mt-2 text-sm text-muted-foreground">
+            {reportType === "faculty"
+              ? "No faculty load records match the selected term."
+              : reportType === "students"
+                ? "No student records are available for this report."
+                : "No curriculum records are available for this report."}
+          </p>
         </div>
       )}
     </div>

@@ -150,14 +150,18 @@ function RegistrarEnrollment() {
     return matchSearch && matchProgram && matchYear;
   });
 
-  const loadOfferingsForStudent = (student: StudentRegistration, yearLevel: string, semester: string) => {
+  const loadOfferingsForStudent = (
+    student: StudentRegistration,
+    yearLevel: string,
+    semester: string,
+  ) => {
     // Find offerings that match the student's program and year/semester
     const filtered = subjectOfferings.filter(
       (o) =>
         o.programName === student.program &&
         o.yearLevel === yearLevel &&
         o.semesterName === semester &&
-        o.status === "active"
+        o.status === "active",
     );
     setAvailableOfferings(filtered);
   };
@@ -286,7 +290,7 @@ function RegistrarEnrollment() {
               <th className="px-4 py-3 text-left font-medium text-muted-foreground">Program</th>
               <th className="px-4 py-3 text-left font-medium text-muted-foreground">Year Level</th>
               <th className="px-4 py-3 text-left font-medium text-muted-foreground">
-                Enrolled Subjects
+                Current Enrollments
               </th>
               <th className="px-4 py-3 text-left font-medium text-muted-foreground">Actions</th>
             </tr>
@@ -390,12 +394,15 @@ function RegistrarEnrollment() {
                           {offering?.subjectTitle || "Unknown Subject"}
                         </p>
                       </div>
-                      <span className="text-xs text-muted-foreground">{offering?.semesterName}</span>
+                      <span className="text-xs text-muted-foreground">
+                        {offering?.semesterName}
+                      </span>
                     </div>
                   );
                 })}
-              {enrollments.filter((e) => e.studentId === selectedStudent.id && e.status === "enrolled")
-                .length === 0 && (
+              {enrollments.filter(
+                (e) => e.studentId === selectedStudent.id && e.status === "enrolled",
+              ).length === 0 && (
                 <p className="text-sm text-muted-foreground text-center py-4">
                   No enrolled offerings
                 </p>

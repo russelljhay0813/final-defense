@@ -290,23 +290,25 @@ function RegistrarCurriculum() {
                                     {semesterSubjects.length === 1 ? "subject" : "subjects"}
                                   </span>
                                 </CollapsibleTrigger>
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  onClick={() => {
-                                    setSelectedProgram(program);
-                                    setSubjectForm({
-                                      ...subjectForm,
-                                      yearLevel: year,
-                                      semester: sem,
-                                    });
-                                    setShowSubjectModal(true);
-                                  }}
-                                >
-                                  <Plus className="h-3.5 w-3.5" /> Add Subject
-                                </Button>
                               </div>
                               <CollapsibleContent className="pb-3">
+                                <div className="mb-3 flex justify-end">
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => {
+                                      setSelectedProgram(program);
+                                      setSubjectForm({
+                                        ...subjectForm,
+                                        yearLevel: year,
+                                        semester: sem,
+                                      });
+                                      setShowSubjectModal(true);
+                                    }}
+                                  >
+                                    <Plus className="h-3.5 w-3.5" /> Add Subject
+                                  </Button>
+                                </div>
                                 {semesterSubjects.length === 0 ? (
                                   <p className="rounded-md bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
                                     No subjects assigned to this semester.

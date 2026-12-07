@@ -246,11 +246,13 @@ CREATE TABLE public."grades" (
   "period" TEXT CHECK ("period" IN ('prelim', 'midterm', 'final', 'overall')),
   "type" TEXT CHECK ("type" IN ('activity', 'quiz', 'exam', 'overall')),
   "component" TEXT,
+  "maxPoints" DOUBLE PRECISION NOT NULL DEFAULT 100,
   "status" TEXT NOT NULL DEFAULT 'draft' CHECK ("status" IN ('draft', 'submitted', 'finalized')),
   "submittedAt" BIGINT NOT NULL,
   FOREIGN KEY ("studentId") REFERENCES public."students" ("id") ON DELETE CASCADE,
   FOREIGN KEY ("subjectOfferingId") REFERENCES public."subjectOfferings" ("id") ON DELETE CASCADE,
-  UNIQUE ("studentId", "subjectOfferingId", "period", "type")
+  CONSTRAINT "idx_grades_component_unique"
+    UNIQUE ("studentId", "subjectOfferingId", "period", "type", "component")
 );
 
 CREATE TABLE public."attendance" (

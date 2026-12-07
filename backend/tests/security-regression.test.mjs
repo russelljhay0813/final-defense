@@ -391,6 +391,58 @@ test("sensitive role and resource boundaries reject unauthorized access without 
     facultyALogin.data.token,
   );
   assert.equal(gradeA.status, 201, JSON.stringify(gradeA.data));
+  const firstActivity = await request(
+    "POST",
+    "/api/grades",
+    {
+      studentId: studentA.studentId,
+      subjectOfferingId: offerings[0].id,
+      grade: 100,
+      maxPoints: 20,
+      period: "prelim",
+      type: "activity",
+      component: "1",
+    },
+    facultyALogin.data.token,
+  );
+  const secondActivity = await request(
+    "POST",
+    "/api/grades",
+    {
+      studentId: studentA.studentId,
+      subjectOfferingId: offerings[0].id,
+      grade: 80,
+      maxPoints: 25,
+      period: "prelim",
+      type: "activity",
+      component: "2",
+    },
+    facultyALogin.data.token,
+  );
+  assert.equal(firstActivity.status, 201);
+  assert.equal(secondActivity.status, 201);
+  assert.equal(firstActivity.data.maxPoints, 20);
+  const updatedActivity = await request(
+    "POST",
+    "/api/grades",
+    {
+      studentId: studentA.studentId,
+      subjectOfferingId: offerings[0].id,
+      grade: 90,
+      maxPoints: 20,
+      period: "prelim",
+      type: "activity",
+      component: "1",
+    },
+    facultyALogin.data.token,
+  );
+  assert.equal(updatedActivity.status, 200);
+  assert.equal(updatedActivity.data.id, firstActivity.data.id);
+  const activityGradeCount = await queryOne(
+    "SELECT COUNT(*) AS count FROM grades WHERE studentId = ? AND subjectOfferingId = ? AND period = 'prelim' AND type = 'activity'",
+    [studentARow.id, offerings[0].id],
+  );
+  assert.equal(activityGradeCount.count, 2);
   const gradeB = await request(
     "POST",
     "/api/grades",

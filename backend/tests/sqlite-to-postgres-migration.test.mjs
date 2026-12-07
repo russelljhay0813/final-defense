@@ -25,6 +25,7 @@ let temporaryDirectory;
 let verifiedSourcePath;
 let verifiedSourceHash;
 let originalSourceHash;
+let verifiedSourceRows;
 
 function openSqlite(databasePath, mode = sqlite3.OPEN_READONLY) {
   return new Promise((resolve, reject) => {
@@ -43,10 +44,41 @@ function sqliteRun(database, sql, parameters = []) {
   });
 }
 
+function sqliteAll(database, sql, parameters = []) {
+  return new Promise((resolve, reject) => {
+    database.all(sql, parameters, (error, rows) => (error ? reject(error) : resolve(rows)));
+  });
+}
+
+function sqliteGet(database, sql, parameters = []) {
+  return new Promise((resolve, reject) => {
+    database.get(sql, parameters, (error, row) => (error ? reject(error) : resolve(row)));
+  });
+}
+
 function closeSqlite(database) {
   return new Promise((resolve, reject) => {
     database.close((error) => (error ? reject(error) : resolve()));
   });
+}
+
+async function countSourceRows(databasePath) {
+  const database = await openSqlite(databasePath);
+  try {
+    const tables = await sqliteAll(
+      database,
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`,
+    );
+    let rows = 0;
+    for (const { name } of tables) {
+      const quotedName = `"${name.replaceAll('"', '""')}"`;
+      const result = await sqliteGet(database, `SELECT COUNT(*) AS count FROM ${quotedName}`);
+      rows += Number(result.count);
+    }
+    return rows;
+  } finally {
+    await closeSqlite(database);
+  }
 }
 
 async function hashFile(filePath) {
@@ -115,6 +147,7 @@ before(async () => {
   verifiedSourcePath = path.join(temporaryDirectory, "verified-source.db");
   await fs.copyFile(originalDatabasePath, verifiedSourcePath);
   verifiedSourceHash = await hashFile(verifiedSourcePath);
+  verifiedSourceRows = await countSourceRows(verifiedSourcePath);
 
   const sourceDatabase = await openSqlite(verifiedSourcePath);
   try {
@@ -150,8 +183,8 @@ test("defaults to preview, imports all rows only when explicitly executed, then 
     });
     assert.equal(dryRun.status, "DRY_RUN");
     assert.equal(dryRun.sourceTables, 29);
-    assert.equal(dryRun.sourceColumns, 259);
-    assert.equal(dryRun.sourceRows, 15322);
+    assert.equal(dryRun.sourceColumns, 260);
+    assert.equal(dryRun.sourceRows, verifiedSourceRows);
     assert.equal(dryRun.reconciled, false);
     await assertDatabaseEmpty(database);
 
@@ -165,7 +198,7 @@ test("defaults to preview, imports all rows only when explicitly executed, then 
     assert.equal(imported.tables.length, 29);
     assert.equal(
       imported.tables.reduce((total, table) => total + table.insertedRows, 0),
-      15322,
+      verifiedSourceRows,
     );
     assert.equal(imported.sequencesSynced, 0);
     assert.equal(
@@ -244,6 +277,50 @@ test("defaults to preview, imports all rows only when explicitly executed, then 
   }
 });
 
+test("supports the explicit legacy schema without grades.maxPoints", async () => {
+  const legacySource = await createSourceCopy("legacy-schema-source.db", async (database) => {
+    await sqliteRun(database, "ALTER TABLE grades DROP COLUMN maxPoints");
+  });
+  const database = await createPostgres();
+  try {
+    const dryRun = await migrateSqliteToPostgres({
+      sourcePath: legacySource.filePath,
+      expectedSourceSha256: legacySource.hash,
+      destination: database,
+    });
+    assert.equal(dryRun.status, "DRY_RUN");
+    assert.equal(dryRun.sourceTables, 29);
+    assert.equal(dryRun.sourceColumns, 259);
+    assert.equal(dryRun.sourceRows, verifiedSourceRows);
+    await assertDatabaseEmpty(database);
+  } finally {
+    await database.close();
+  }
+});
+
+test("rejects unrecognized SQLite column layouts before destination writes", async () => {
+  const unexpectedSource = await createSourceCopy(
+    "unexpected-schema-source.db",
+    async (database) => {
+      await sqliteRun(database, "ALTER TABLE grades ADD COLUMN migrationUnexpected TEXT");
+    },
+  );
+  const database = await createPostgres();
+  try {
+    await assert.rejects(
+      migrateSqliteToPostgres({
+        sourcePath: unexpectedSource.filePath,
+        expectedSourceSha256: unexpectedSource.hash,
+        destination: database,
+      }),
+      (error) => error instanceof MigrationError && error.code === "SOURCE_SCHEMA_UNEXPECTED",
+    );
+    await assertDatabaseEmpty(database);
+  } finally {
+    await database.close();
+  }
+});
+
 test("imports through a pinned local PostgreSQL pool connection", async () => {
   const database = await createPostgres();
   const port = await findFreePort();
@@ -267,7 +344,7 @@ test("imports through a pinned local PostgreSQL pool connection", async () => {
     });
     assert.equal(report.status, "IMPORTED");
     assert.equal(report.reconciled, true);
-    assert.equal(report.sourceRows, 15322);
+    assert.equal(report.sourceRows, verifiedSourceRows);
   } finally {
     await pool.end();
     await socketServer.stop();
@@ -325,7 +402,7 @@ test("CLI defaults to preview and requires exact-source approval for local write
     const preview = await runCli([]);
     assert.equal(preview.exitCode, 0, preview.stderr);
     assert.match(preview.stdout, /PASS — DRY RUN/);
-    assert.match(preview.stdout, /15322 rows/);
+    assert.match(preview.stdout, new RegExp(`${verifiedSourceRows} rows`));
     assert.match(preview.stdout, /NOT TESTED/);
     assert.match(preview.stdout, /studentCreationBatches/);
     const source = await openSqlite(verifiedSourcePath);
@@ -364,8 +441,8 @@ test("CLI defaults to preview and requires exact-source approval for local write
     const approved = await runCli(["--execute", "--approve-source-sha256", verifiedSourceHash]);
     assert.equal(approved.exitCode, 0, approved.stderr);
     assert.match(approved.stdout, /PASS — IMPORTED/);
-    assert.match(approved.stdout, /15322 rows/);
-    assert.equal(await databaseRowCount(database), 15322);
+    assert.match(approved.stdout, new RegExp(`${verifiedSourceRows} rows`));
+    assert.equal(await databaseRowCount(database), verifiedSourceRows);
   } finally {
     await socketServer.stop();
     await database.close();

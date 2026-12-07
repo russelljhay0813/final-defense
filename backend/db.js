@@ -277,6 +277,66 @@ async function addColumnIfMissing(db, table, column, type) {
   }
 }
 
+async function ensureGradeComponentSchema(db) {
+  const indexes = await all(db, "PRAGMA index_list(grades)");
+  let hasLegacyUniqueIndex = false;
+
+  for (const index of indexes.filter((candidate) => candidate.unique)) {
+    const escapedName = String(index.name).replace(/"/g, '""');
+    const columns = await all(db, `PRAGMA index_info("${escapedName}")`);
+    const columnNames = columns.map((column) => column.name);
+    if (
+      columnNames.length === 4 &&
+      ["studentId", "subjectOfferingId", "period", "type"].every((name) =>
+        columnNames.includes(name),
+      )
+    ) {
+      hasLegacyUniqueIndex = true;
+      break;
+    }
+  }
+
+  if (hasLegacyUniqueIndex) {
+    await run(
+      db,
+      `CREATE TABLE grades_migrated (
+        id TEXT PRIMARY KEY,
+        studentId TEXT NOT NULL,
+        subjectOfferingId TEXT NOT NULL,
+        grade REAL,
+        remarks TEXT,
+        period TEXT CHECK(period IN ('prelim', 'midterm', 'final', 'overall')),
+        type TEXT CHECK(type IN ('activity', 'quiz', 'exam', 'overall')),
+        component TEXT,
+        maxPoints REAL NOT NULL DEFAULT 100,
+        status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft', 'submitted', 'finalized')),
+        submittedAt INTEGER NOT NULL,
+        FOREIGN KEY (studentId) REFERENCES students(id) ON DELETE CASCADE,
+        FOREIGN KEY (subjectOfferingId) REFERENCES subjectOfferings(id) ON DELETE CASCADE
+      )`,
+    );
+    await run(
+      db,
+      `INSERT INTO grades_migrated
+        (id, studentId, subjectOfferingId, grade, remarks, period, type, component, maxPoints, status, submittedAt)
+       SELECT id, studentId, subjectOfferingId, grade, remarks, period, type,
+        CASE WHEN type IN ('activity', 'quiz', 'exam') THEN COALESCE(component, '1') ELSE component END,
+        100, status, submittedAt
+       FROM grades`,
+    );
+    await run(db, "DROP TABLE grades");
+    await run(db, "ALTER TABLE grades_migrated RENAME TO grades");
+  } else {
+    await addColumnIfMissing(db, "grades", "maxPoints", "REAL NOT NULL DEFAULT 100");
+  }
+
+  await run(
+    db,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_grades_component_unique
+     ON grades(studentId, subjectOfferingId, period, type, component)`,
+  );
+}
+
 // ---------------------------------------------------------------------
 // Create indexes for foreign keys
 // ---------------------------------------------------------------------
@@ -877,13 +937,14 @@ export async function initDb(db) {
       period TEXT CHECK(period IN ('prelim', 'midterm', 'final', 'overall')),
       type TEXT CHECK(type IN ('activity', 'quiz', 'exam', 'overall')),
       component TEXT,
+      maxPoints REAL NOT NULL DEFAULT 100,
       status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft', 'submitted', 'finalized')),
       submittedAt INTEGER NOT NULL,
       FOREIGN KEY (studentId) REFERENCES students(id) ON DELETE CASCADE,
-      FOREIGN KEY (subjectOfferingId) REFERENCES subjectOfferings(id) ON DELETE CASCADE,
-      UNIQUE(studentId, subjectOfferingId, period, type)
+      FOREIGN KEY (subjectOfferingId) REFERENCES subjectOfferings(id) ON DELETE CASCADE
     )`,
   );
+  await ensureGradeComponentSchema(db);
 
   // Attendance
   await run(

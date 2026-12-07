@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { motion } from "framer-motion";
 import { BookOpen, Users, Calendar, MapPin, GraduationCap } from "lucide-react";
+import { FacultyBreadcrumb } from "@/components/FacultyBreadcrumb";
 import { useEffect, useState, useCallback } from "react";
 import { fetchFacultyOfferings, fetchEnrollments, type SubjectOffering } from "@/lib/api";
 
@@ -47,6 +48,7 @@ function FacultyMySubjects() {
 
   return (
     <div className="space-y-6">
+      <FacultyBreadcrumb current="Subject Offerings" />
       <div>
         <h1 className="font-heading text-xl font-bold text-foreground">My Subjects</h1>
         <p className="text-sm text-muted-foreground">

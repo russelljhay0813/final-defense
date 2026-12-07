@@ -478,7 +478,38 @@ test("isolated backend enforces auth, ownership, idempotency, and record finaliz
   await dbRun(approvalDb, "UPDATE students SET status = 'approved' WHERE studentId = ?", [
     testStudent.studentId,
   ]);
+  const approvalStudent = await dbGet(approvalDb, "SELECT id FROM students WHERE studentId = ?", [
+    testStudent.studentId,
+  ]);
   await closeDatabase(approvalDb);
+  const ungradedEligibleStudents = await request(
+    "GET",
+    "/api/students/eligible-for-reenrollment",
+    undefined,
+    adminToken,
+  );
+  assert.equal(ungradedEligibleStudents.status, 200);
+  assert.equal(
+    ungradedEligibleStudents.data.some((student) => student.studentId === testStudent.studentId),
+    false,
+  );
+  const rejectedReenrollment = await request(
+    "POST",
+    `/api/students/${testStudent.studentId}/reenroll`,
+    {},
+    adminToken,
+  );
+  assert.equal(rejectedReenrollment.status, 409);
+
+  const finalizedGradeDb = openTestDatabase();
+  await dbRun(
+    finalizedGradeDb,
+    `INSERT INTO grades
+      (id, studentId, subjectOfferingId, grade, period, type, status, submittedAt)
+     VALUES (?, ?, ?, 88, 'overall', 'overall', 'finalized', ?)`,
+    [crypto.randomUUID(), approvalStudent.id, selectedOffering.id, Date.now()],
+  );
+  await closeDatabase(finalizedGradeDb);
   const eligibleStudents = await request(
     "GET",
     "/api/students/eligible-for-reenrollment",

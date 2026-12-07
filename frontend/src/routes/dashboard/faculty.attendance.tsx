@@ -1,9 +1,17 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState, useMemo, useEffect, useCallback } from "react";
 import { motion } from "framer-motion";
-import { UserCheck, CheckCircle2, XCircle, Clock, AlertCircle } from "lucide-react";
+import {
+  UserCheck,
+  CheckCircle2,
+  XCircle,
+  Clock,
+  AlertCircle,
+  type LucideIcon,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
+import { FacultyBreadcrumb } from "@/components/FacultyBreadcrumb";
 import {
   fetchFacultyOfferings,
   fetchFacultyOfferingStudents,
@@ -30,6 +38,7 @@ function FacultyAttendance() {
   const [attendanceMap, setAttendanceMap] = useState<Record<string, AttendanceStatus>>({});
   const [selectedDate, setSelectedDate] = useState(new Date().toISOString().slice(0, 10));
   const [loading, setLoading] = useState(false);
+  const [savingCount, setSavingCount] = useState(0);
 
   const loadFacultyOfferings = useCallback(async () => {
     try {
@@ -67,7 +76,10 @@ function FacultyAttendance() {
     }
 
     try {
-      const records = await fetchAttendanceRecords({ offeringId: selectedOfferingId, date: selectedDate });
+      const records = await fetchAttendanceRecords({
+        offeringId: selectedOfferingId,
+        date: selectedDate,
+      });
       const map = records.reduce(
         (acc, record) => {
           acc[record.studentId] = record.status as AttendanceStatus;
@@ -101,8 +113,8 @@ function FacultyAttendance() {
         });
         setAttendanceMap((prev) => ({ ...prev, [student.id]: status }));
         toast.success(`Attendance marked as ${status}`);
-      } catch {
-        toast.error("Failed to mark attendance");
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Failed to save attendance");
       }
     },
     [selectedOfferingId, selectedDate],
@@ -127,8 +139,45 @@ function FacultyAttendance() {
 
   const selectedOffering = facultyOfferings.find((o) => o.id === selectedOfferingId);
 
+  const markAllPresent = useCallback(async () => {
+    if (!selectedOfferingId || studentList.length === 0) return;
+    if (!window.confirm(`Mark all ${studentList.length} displayed students present?`)) return;
+
+    setSavingCount(studentList.length);
+    const results = await Promise.allSettled(
+      studentList.map((student) =>
+        saveAttendanceRecord({
+          studentId: student.studentId,
+          offeringId: selectedOfferingId,
+          date: selectedDate,
+          status: "present",
+        }),
+      ),
+    );
+
+    const failed = results.filter((result) => result.status === "rejected");
+    setAttendanceMap((previous) => {
+      const next = { ...previous };
+      results.forEach((result, index) => {
+        if (result.status === "fulfilled") {
+          next[studentList[index].id] = "present";
+        }
+      });
+      return next;
+    });
+    if (failed.length === 0) {
+      toast.success(`All ${studentList.length} students marked present`);
+    } else {
+      toast.error(
+        `${failed.length} attendance record${failed.length === 1 ? "" : "s"} failed to save`,
+      );
+    }
+    setSavingCount(0);
+  }, [selectedDate, selectedOfferingId, studentList]);
+
   return (
     <div className="space-y-6">
+      <FacultyBreadcrumb current="Attendance" />
       <div>
         <h1 className="font-heading text-xl font-bold text-foreground">Attendance</h1>
         <p className="text-sm text-muted-foreground">
@@ -157,23 +206,26 @@ function FacultyAttendance() {
         </div>
       </div>
 
-      <div className="flex flex-wrap gap-2">
-        {facultyOfferings.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            No subject offerings assigned yet. Offerings are created by the Registrar.
-          </p>
-        ) : (
-          facultyOfferings.map((o) => (
-            <Button
-              key={o.id}
-              variant={selectedOfferingId === o.id ? "default" : "outline"}
-              size="sm"
-              onClick={() => setSelectedOfferingId(o.id)}
-            >
-              {o.subjectCode} - {o.subjectTitle}
-            </Button>
-          ))
-        )}
+      <div className="max-w-full overflow-x-auto pb-1">
+        <div className="flex min-w-max gap-2">
+          {facultyOfferings.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              No subject offerings assigned yet. Offerings are created by the Registrar.
+            </p>
+          ) : (
+            facultyOfferings.map((o) => (
+              <Button
+                key={o.id}
+                variant={selectedOfferingId === o.id ? "default" : "outline"}
+                size="sm"
+                className={selectedOfferingId === o.id ? "border-l-4 border-yellow-300" : ""}
+                onClick={() => setSelectedOfferingId(o.id)}
+              >
+                {o.subjectCode} - {o.subjectTitle}
+              </Button>
+            ))
+          )}
+        </div>
       </div>
 
       {selectedOffering && (
@@ -190,20 +242,40 @@ function FacultyAttendance() {
               </h2>
             </div>
 
-            <div className="mb-4 flex gap-4 text-xs">
-              <span className="flex items-center gap-1 text-green-600">
-                <CheckCircle2 className="h-3 w-3" /> Present: {counts.present}
-              </span>
-              <span className="flex items-center gap-1 text-yellow-500">
-                <Clock className="h-3 w-3" /> Late: {counts.late}
-              </span>
-              <span className="flex items-center gap-1 text-red-500">
-                <XCircle className="h-3 w-3" /> Absent: {counts.absent}
-              </span>
-              <span className="flex items-center gap-1 text-blue-500">
-                <AlertCircle className="h-3 w-3" /> Excused: {counts.excused}
-              </span>
-              <span className="text-muted-foreground">Total: {counts.total}</span>
+            <div className="mb-4 grid grid-cols-2 gap-2 text-xs sm:grid-cols-5">
+              {(
+                [
+                  ["Present", counts.present, "text-green-700", CheckCircle2],
+                  ["Late", counts.late, "text-amber-700", Clock],
+                  ["Absent", counts.absent, "text-red-700", XCircle],
+                  ["Excused", counts.excused, "text-blue-700", AlertCircle],
+                  ["Total", counts.total, "text-foreground", UserCheck],
+                ] as Array<[string, number, string, LucideIcon]>
+              ).map(([label, count, color, Icon]) => (
+                <div key={String(label)} className="rounded-lg border bg-background px-3 py-2">
+                  <span className={`flex items-center gap-1.5 font-medium ${String(color)}`}>
+                    <Icon className="h-3.5 w-3.5" />
+                    {label}: {count}
+                  </span>
+                </div>
+              ))}
+            </div>
+            <div className="mb-4 flex items-center justify-between gap-3">
+              <p className="text-xs text-muted-foreground">
+                {savingCount > 0
+                  ? `Saving ${savingCount} attendance changes...`
+                  : "Changes save automatically"}
+              </p>
+              <Button
+                type="button"
+                size="sm"
+                onClick={markAllPresent}
+                disabled={studentList.length === 0 || savingCount > 0}
+                className="gap-2"
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                {savingCount > 0 ? "Saving..." : "Mark All Present"}
+              </Button>
             </div>
 
             <div className="space-y-2">
@@ -244,13 +316,17 @@ function FacultyAttendance() {
                         return (
                           <Button
                             key={s}
-                            size="icon"
+                            size="sm"
                             variant={isActive ? "default" : "outline"}
                             onClick={() => markStudent(student, s)}
-                            className={`h-7 w-7 ${isActive ? "" : "opacity-60 hover:opacity-100"}`}
-                            aria-label={s}
+                            className={`h-8 gap-1 px-2 text-[11px] ${isActive ? "ring-2 ring-primary/30" : "opacity-80 hover:opacity-100"}`}
+                            aria-label={`Mark ${student.firstName} ${student.lastName} ${s}`}
+                            title={s}
                           >
                             <StatusIcon className="h-3.5 w-3.5" />
+                            <span className="hidden sm:inline">
+                              {s.charAt(0).toUpperCase() + s.slice(1)}
+                            </span>
                           </Button>
                         );
                       })}

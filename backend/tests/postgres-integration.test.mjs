@@ -230,10 +230,10 @@ test("final PostgreSQL DDL creates the audited schema and corrected index", asyn
   );
   assert.deepEqual(counts, {
     tables: 29,
-    columns: 259,
+    columns: 260,
     foreign_keys: 47,
     checks: 27,
-    named_indexes: 31,
+    named_indexes: 32,
   });
 
   const activityLogTimestampType = await get(
@@ -251,6 +251,16 @@ test("final PostgreSQL DDL creates the audited schema and corrected index", asyn
     ["idx_evaluation_participation_student"],
   );
   assert.match(participationIndex.indexdef, /USING btree \("evaluationId", "studentId"\)$/);
+
+  const gradeComponentIndex = await get(
+    adapter,
+    "SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND indexname = ?",
+    ["idx_grades_component_unique"],
+  );
+  assert.match(
+    gradeComponentIndex.indexdef,
+    /CREATE UNIQUE INDEX idx_grades_component_unique .*"studentId", "subjectOfferingId", period, type, component\)$/,
+  );
 
   const questionTypeCheck = await get(
     adapter,
@@ -378,4 +388,22 @@ test("PostgreSQL-backed Express authentication preserves role authorization", as
     ["2026-10-13T05:00:59.088Z", "2026-10-13T04:56:44.305Z", "2026-10-13T04:56:37.699Z"],
   );
   assert.ok(activityLogs.data.every((log) => typeof log.createdAt === "string"));
+});
+
+test("comprehensive analytics aggregates PostgreSQL data and returns empty states", async () => {
+  const response = await request("GET", "/api/analytics", undefined, adminToken);
+  assert.equal(response.status, 200, `${JSON.stringify(response.data)}\n${backendOutput}`);
+  assert.equal(response.data.overview.totalStudents, 1);
+  assert.equal(response.data.overview.pendingStudents, 1);
+  assert.equal(response.data.performance.classAverage, null);
+  assert.equal(response.data.attendance.rate, null);
+  assert.equal(response.data.enrollment.subjectEnrollmentRecords, 0);
+  assert.equal(response.data.applications.total, 0);
+  assert.equal(
+    response.data.overview.totalStudents,
+    response.data.overview.activeStudents +
+      response.data.overview.pendingStudents +
+      response.data.overview.inactiveStudents +
+      response.data.overview.otherStudentStatuses,
+  );
 });

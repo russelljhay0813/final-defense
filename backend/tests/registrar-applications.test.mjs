@@ -191,6 +191,12 @@ before(async () => {
   await copyFile(sourceDatabase, databasePath);
 
   const db = openTestDatabase();
+  await dbRun(db, "DELETE FROM studentRegistrationApplications");
+  assert.equal(
+    (await dbGet(db, "SELECT COUNT(*) AS count FROM studentRegistrationApplications")).count,
+    0,
+    "application fixture must start without copied application records",
+  );
   const admin = await dbGet(db, "SELECT id FROM users WHERE role = 'admin' LIMIT 1");
   assert.ok(admin, "the isolated database copy must contain an administrator account");
   adminToken = jwt.sign({ id: admin.id, role: "admin" }, jwtSecret, { expiresIn: "1h" });

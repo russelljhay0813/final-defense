@@ -20,13 +20,21 @@ function RegistrarReenrollment() {
   const [eligible, setEligible] = useState<EligibleReenrollment[]>([]);
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [bulkResult, setBulkResult] = useState<{
+    successful: string[];
+    failed: { studentId: string; message: string }[];
+  } | null>(null);
 
   const loadEligible = async () => {
     try {
       const data = await fetchEligibleReenrollments();
       setEligible(data);
-    } catch {
-      setEligible([]);
+      setLoadError(null);
+    } catch (error) {
+      console.error("Failed to load eligible re-enrollments.", error);
+      setLoadError("Unable to load eligible students. Please try again later.");
     }
   };
 
@@ -34,8 +42,9 @@ function RegistrarReenrollment() {
     try {
       const data = await getApprovedStudents();
       setStudents(data);
-    } catch {
-      setStudents([]);
+    } catch (error) {
+      console.error("Failed to load approved students.", error);
+      setLoadError("Unable to load student records. Please try again later.");
     }
   };
 
@@ -50,6 +59,11 @@ function RegistrarReenrollment() {
     return () => window.removeEventListener(REGISTRATIONS_EVENT, onChange);
   }, []);
 
+  useEffect(() => {
+    setSelectedIds(new Set());
+    setBulkResult(null);
+  }, [search]);
+
   const filteredEligible = eligible.filter((s) => {
     const q = search.toLowerCase();
     return (
@@ -58,6 +72,55 @@ function RegistrarReenrollment() {
       (s.program && s.program.toLowerCase().includes(q))
     );
   });
+  const visibleIds = filteredEligible.map((student) => student.studentId);
+  const allVisibleSelected =
+    visibleIds.length > 0 && visibleIds.every((studentId) => selectedIds.has(studentId));
+
+  const toggleVisibleSelection = () => {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (allVisibleSelected) visibleIds.forEach((studentId) => next.delete(studentId));
+      else visibleIds.forEach((studentId) => next.add(studentId));
+      return next;
+    });
+  };
+
+  const handleBulkReenroll = async () => {
+    const selected = filteredEligible.filter((student) => selectedIds.has(student.studentId));
+    if (selected.length === 0 || loading) return;
+    if (!window.confirm(`Approve re-enrollment for ${selected.length} selected students?`)) return;
+
+    setLoading(true);
+    setBulkResult(null);
+    const successful: string[] = [];
+    const failed: { studentId: string; message: string }[] = [];
+    for (const student of selected) {
+      try {
+        await reenrollStudent(student.studentId, {});
+        successful.push(student.studentId);
+      } catch (error: unknown) {
+        console.error(`Failed to re-enroll ${student.studentId}.`, error);
+        failed.push({
+          studentId: student.studentId,
+          message:
+            "Eligibility changed or approval failed. Refresh the list and verify the student's status.",
+        });
+      }
+    }
+
+    setBulkResult({ successful, failed });
+    setSelectedIds(new Set(failed.map((item) => item.studentId)));
+    if (successful.length > 0) {
+      toast.success(`${successful.length} student${successful.length === 1 ? "" : "s"} approved.`);
+    }
+    if (failed.length > 0) {
+      toast.error(
+        `${failed.length} student${failed.length === 1 ? "" : "s"} could not be approved.`,
+      );
+    }
+    await Promise.all([loadEligible(), loadStudents()]);
+    setLoading(false);
+  };
 
   const handleReenroll = async (student: EligibleReenrollment) => {
     if (!confirm(`Approve re-enrollment for ${student.firstName} ${student.lastName}?`)) return;
@@ -108,10 +171,62 @@ function RegistrarReenrollment() {
         />
       </div>
 
+      {loadError && (
+        <p className="text-sm text-destructive" role="alert">
+          {loadError}
+        </p>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-sm text-muted-foreground">{selectedIds.size} selected</span>
+        <button
+          type="button"
+          onClick={handleBulkReenroll}
+          disabled={loading || selectedIds.size === 0}
+          className="rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
+        >
+          {loading ? "Approving..." : "Approve Selected"}
+        </button>
+        <button
+          type="button"
+          onClick={() => setSelectedIds(new Set())}
+          disabled={selectedIds.size === 0 || loading}
+          className="rounded-lg border px-3 py-2 text-sm font-medium text-foreground disabled:opacity-50"
+        >
+          Clear Selection
+        </button>
+      </div>
+
+      {bulkResult && (
+        <div className="rounded-lg border bg-card p-3 text-sm" role="status">
+          <p>
+            {bulkResult.successful.length} approved, {bulkResult.failed.length} failed.
+          </p>
+          {bulkResult.failed.length > 0 && (
+            <ul className="mt-2 list-inside list-disc text-destructive">
+              {bulkResult.failed.map((failure) => (
+                <li key={failure.studentId}>
+                  {failure.studentId}: {failure.message}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
       <div className="rounded-xl border bg-card shadow-sm overflow-hidden">
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b bg-muted/50">
+              <th className="px-4 py-3 text-left">
+                <input
+                  type="checkbox"
+                  aria-label="Select all eligible students on this page"
+                  checked={allVisibleSelected}
+                  onChange={toggleVisibleSelection}
+                  disabled={visibleIds.length === 0 || loading}
+                />
+              </th>
               <th className="px-4 py-3 text-left font-medium text-muted-foreground">Student ID</th>
               <th className="px-4 py-3 text-left font-medium text-muted-foreground">Name</th>
               <th className="px-4 py-3 text-left font-medium text-muted-foreground">Program</th>
@@ -134,6 +249,22 @@ function RegistrarReenrollment() {
                 transition={{ delay: i * 0.04 }}
                 className="border-b last:border-0 hover:bg-muted/30 transition-colors"
               >
+                <td className="px-4 py-3">
+                  <input
+                    type="checkbox"
+                    aria-label={`Select ${s.firstName} ${s.lastName}`}
+                    checked={selectedIds.has(s.studentId)}
+                    onChange={() =>
+                      setSelectedIds((current) => {
+                        const next = new Set(current);
+                        if (next.has(s.studentId)) next.delete(s.studentId);
+                        else next.add(s.studentId);
+                        return next;
+                      })
+                    }
+                    disabled={loading}
+                  />
+                </td>
                 <td className="px-4 py-3 font-mono text-xs text-muted-foreground">{s.studentId}</td>
                 <td className="px-4 py-3 font-medium text-foreground">
                   {s.firstName} {s.lastName}
@@ -150,7 +281,7 @@ function RegistrarReenrollment() {
                   <button
                     onClick={() => handleReenroll(s)}
                     disabled={loading}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-success px-3 py-1.5 text-xs font-medium text-success-foreground hover:opacity-90 disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
                   >
                     <ArrowRight className="h-3.5 w-3.5" /> Approve Re-enrollment
                   </button>
@@ -159,7 +290,7 @@ function RegistrarReenrollment() {
             ))}
             {filteredEligible.length === 0 && (
               <tr>
-                <td colSpan={7} className="px-4 py-8 text-center text-muted-foreground">
+                <td colSpan={8} className="px-4 py-8 text-center text-muted-foreground">
                   No eligible students for re-enrollment
                 </td>
               </tr>

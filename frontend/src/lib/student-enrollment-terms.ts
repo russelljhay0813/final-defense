@@ -21,10 +21,13 @@ const semesterOrder = (semester: string) => {
 
 export function groupStudentEnrollments(enrollments: StudentEnrollment[]): StudentEnrollmentTerm[] {
   const groups = new Map<string, StudentEnrollmentTerm>();
+  const seenOfferingIds = new Set<string>();
 
   enrollments
     .filter((enrollment) => enrollment.status !== "dropped")
     .forEach((enrollment) => {
+      if (seenOfferingIds.has(enrollment.subjectOfferingId)) return;
+      seenOfferingIds.add(enrollment.subjectOfferingId);
       const semester = enrollment.semesterName || enrollment.semester || "—";
       const academicYear = enrollment.academicYearCode || enrollment.academicYear || "—";
       const section = enrollment.sectionName || "—";

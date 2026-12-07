@@ -258,6 +258,30 @@ async function createSyntheticRecords() {
       }
     }
 
+    const syntheticGrades = [
+      { period: "prelim", type: "activity", component: "Activity 1", grade: 90 },
+      { period: "prelim", type: "quiz", component: "Quiz 1", grade: 80 },
+      { period: "prelim", type: "exam", component: "Exam 1", grade: 70 },
+      { period: "midterm", type: "overall", component: "Overall", grade: 80 },
+    ];
+    for (const [index, grade] of syntheticGrades.entries()) {
+      await dbRun(
+        db,
+        `INSERT INTO grades
+          (id, studentId, subjectOfferingId, grade, period, type, component, maxPoints, status, submittedAt)
+         VALUES (?, ?, 'synthetic-offering-0', ?, ?, ?, ?, 100, 'finalized', ?)`,
+        [
+          `synthetic-grade-${index}`,
+          syntheticUsers[0].profileId,
+          grade.grade,
+          grade.period,
+          grade.type,
+          grade.component,
+          Date.now(),
+        ],
+      );
+    }
+
     const approvedApplication = syntheticUsers[6];
     await dbRun(
       db,
@@ -646,6 +670,374 @@ test("year-level analytics separate enrolled and approved students and match SQL
 
   const unauthenticated = await request("GET", "/api/dashboard/analytics");
   assert.equal(unauthenticated.status, 401);
+  const filterDatabase = openTestDatabase();
+  let scopedSection;
+  let zeroProgram;
+  let sqlEnrollmentTotals;
+  let sqlScopedEnrollmentTotals;
+  let sqlStudentStatusCounts;
+  let sqlApplicationStatuses;
+  let sqlAttendanceStatuses;
+  let sqlSyntheticUngradedCount;
+  let historicalContext;
+  let sqlHistoricalEnrollmentTotals;
+  try {
+    scopedSection = await dbGet(
+      filterDatabase,
+      `SELECT o.sectionId, sec.name AS sectionName, sec.programId, sec.yearLevel,
+              program.name AS programName
+       FROM subjectOfferings o
+       JOIN sections sec ON sec.id = o.sectionId
+       JOIN programs program ON program.id = sec.programId
+       WHERE o.status = 'active' AND o.academicYearId = ? AND o.semesterId = ?
+       LIMIT 1`,
+      [academicContext.academicYearId, academicContext.semesterId],
+    );
+    assert.ok(scopedSection);
+    zeroProgram = {
+      id: crypto.randomUUID(),
+      name: "Analytics Zero Enrollment Test Program",
+    };
+    await dbRun(
+      filterDatabase,
+      "INSERT INTO programs (id, name, status, createdAt) VALUES (?, ?, 'active', ?)",
+      [zeroProgram.id, zeroProgram.name, Date.now()],
+    );
+    sqlEnrollmentTotals = await dbGet(
+      filterDatabase,
+      `SELECT COUNT(DISTINCT e.studentId) AS distinctStudents,
+              COUNT(DISTINCT e.id) AS subjectEnrollmentRecords
+       FROM enrollments e
+       JOIN subjectOfferings o ON o.id = e.subjectOfferingId
+       JOIN sections sec ON sec.id = o.sectionId
+       WHERE e.status = 'enrolled' AND o.status = 'active'
+         AND o.academicYearId = ? AND o.semesterId = ?`,
+      [academicContext.academicYearId, academicContext.semesterId],
+    );
+    historicalContext = await dbGet(
+      filterDatabase,
+      `SELECT academicYearId, semesterId
+       FROM subjectOfferings
+       WHERE status = 'active' AND academicYearId != ?
+       LIMIT 1`,
+      [academicContext.academicYearId],
+    );
+    assert.ok(historicalContext);
+    sqlHistoricalEnrollmentTotals = await dbGet(
+      filterDatabase,
+      `SELECT COUNT(DISTINCT e.studentId) AS distinctStudents,
+              COUNT(DISTINCT e.id) AS subjectEnrollmentRecords
+       FROM enrollments e
+       JOIN subjectOfferings o ON o.id = e.subjectOfferingId
+       JOIN sections sec ON sec.id = o.sectionId
+       WHERE e.status = 'enrolled' AND o.status = 'active'
+         AND o.academicYearId = ? AND o.semesterId = ?`,
+      [historicalContext.academicYearId, historicalContext.semesterId],
+    );
+    sqlStudentStatusCounts = await dbGet(
+      filterDatabase,
+      `SELECT COUNT(DISTINCT s.id) AS total,
+              COUNT(DISTINCT CASE
+                WHEN s.status IN ('active', 'approved') AND u.status = 'active' THEN s.id
+              END) AS active,
+              COUNT(DISTINCT CASE
+                WHEN s.status = 'pending' AND u.status = 'active' THEN s.id
+              END) AS pending,
+              COUNT(DISTINCT CASE
+                WHEN u.status = 'inactive' OR s.status = 'inactive' THEN s.id
+              END) AS inactive,
+              COUNT(DISTINCT CASE
+                WHEN s.status IS NULL
+                  OR NOT (s.status IN ('active', 'approved') AND u.status = 'active')
+                  AND NOT (s.status = 'pending' AND u.status = 'active')
+                  AND NOT (u.status = 'inactive' OR s.status = 'inactive')
+                THEN s.id
+              END) AS other
+       FROM students s
+       JOIN users u ON u.id = s.userId AND u.role = 'student'`,
+    );
+    sqlScopedEnrollmentTotals = await dbGet(
+      filterDatabase,
+      `SELECT COUNT(DISTINCT e.studentId) AS distinctStudents,
+              COUNT(DISTINCT e.id) AS subjectEnrollmentRecords
+       FROM enrollments e
+       JOIN subjectOfferings o ON o.id = e.subjectOfferingId
+       JOIN sections sec ON sec.id = o.sectionId
+       WHERE e.status = 'enrolled' AND o.status = 'active'
+         AND o.academicYearId = ? AND o.semesterId = ?
+         AND sec.programId = ? AND sec.yearLevel = ? AND o.sectionId = ?`,
+      [
+        academicContext.academicYearId,
+        academicContext.semesterId,
+        scopedSection.programId,
+        scopedSection.yearLevel,
+        scopedSection.sectionId,
+      ],
+    );
+    sqlApplicationStatuses = await dbAll(
+      filterDatabase,
+      `SELECT LOWER(s.status) AS status, COUNT(*) AS count
+       FROM studentRegistrationApplications application
+       JOIN students s ON s.id = application.studentId
+       WHERE application.academicYearId = ? AND application.semesterId = ?
+       GROUP BY LOWER(s.status)`,
+      [academicContext.academicYearId, academicContext.semesterId],
+    );
+    sqlAttendanceStatuses = await dbAll(
+      filterDatabase,
+      `SELECT LOWER(a.status) AS status, COUNT(DISTINCT a.id) AS count
+       FROM attendance a
+       JOIN enrollments e ON e.studentId = a.studentId
+         AND e.subjectOfferingId = a.subjectOfferingId
+         AND e.status IN ('enrolled', 'completed')
+       JOIN subjectOfferings o ON o.id = a.subjectOfferingId
+       JOIN sections sec ON sec.id = o.sectionId
+       WHERE o.status = 'active' AND o.academicYearId = ? AND o.semesterId = ?
+         AND a.status IN ('present', 'late', 'absent', 'excused')
+       GROUP BY LOWER(a.status)`,
+      [academicContext.academicYearId, academicContext.semesterId],
+    );
+    sqlSyntheticUngradedCount = await dbGet(
+      filterDatabase,
+      `SELECT COUNT(*) AS count
+       FROM (
+         SELECT DISTINCT e.studentId, e.subjectOfferingId
+         FROM enrollments e
+         JOIN subjectOfferings o ON o.id = e.subjectOfferingId
+         JOIN sections sec ON sec.id = o.sectionId
+         WHERE e.status = 'enrolled' AND o.status = 'active'
+           AND o.academicYearId = ? AND o.semesterId = ?
+           AND o.sectionId = 'synthetic-section-0'
+       ) population
+       WHERE NOT EXISTS (
+         SELECT 1 FROM grades g
+         WHERE g.studentId = population.studentId
+           AND g.subjectOfferingId = population.subjectOfferingId
+           AND g.status IN ('submitted', 'finalized')
+           AND g.grade BETWEEN 0 AND 100
+       )`,
+      [academicContext.academicYearId, academicContext.semesterId],
+    );
+  } finally {
+    await closeDatabase(filterDatabase);
+  }
+  const afterAddingZeroProgram = await request("GET", "/api/analytics", undefined, adminToken);
+  assert.equal(afterAddingZeroProgram.status, 200, JSON.stringify(afterAddingZeroProgram.data));
+  assert.equal(afterAddingZeroProgram.data.filters.academicYearId, academicContext.academicYearId);
+  assert.equal(afterAddingZeroProgram.data.filters.semesterId, academicContext.semesterId);
+  assert.equal(
+    afterAddingZeroProgram.data.enrollment.distinctStudents,
+    sqlEnrollmentTotals.distinctStudents,
+    JSON.stringify({
+      filters: afterAddingZeroProgram.data.filters,
+      actual: afterAddingZeroProgram.data.enrollment,
+      sqlEnrollmentTotals,
+    }),
+  );
+  assert.equal(
+    afterAddingZeroProgram.data.enrollment.subjectEnrollmentRecords,
+    sqlEnrollmentTotals.subjectEnrollmentRecords,
+  );
+  assert.equal(
+    afterAddingZeroProgram.data.overview.totalEnrolledStudents,
+    sqlEnrollmentTotals.distinctStudents,
+  );
+  assert.equal(
+    afterAddingZeroProgram.data.overview.subjectEnrollmentRecords,
+    sqlEnrollmentTotals.subjectEnrollmentRecords,
+  );
+  assert.equal(afterAddingZeroProgram.data.performance.incompleteStudentCount, null);
+  assert.deepEqual(
+    {
+      total: afterAddingZeroProgram.data.overview.totalStudents,
+      active: afterAddingZeroProgram.data.overview.activeStudents,
+      pending: afterAddingZeroProgram.data.overview.pendingStudents,
+      inactive: afterAddingZeroProgram.data.overview.inactiveStudents,
+      other: afterAddingZeroProgram.data.overview.otherStudentStatuses,
+    },
+    sqlStudentStatusCounts,
+  );
+  assert.ok(
+    afterAddingZeroProgram.data.enrollment.subjectEnrollmentRecords >=
+      afterAddingZeroProgram.data.enrollment.distinctStudents,
+  );
+  assert.equal(
+    afterAddingZeroProgram.data.enrollment.byProgram.find(({ label }) => label === zeroProgram.name)
+      ?.count,
+    0,
+  );
+  assert.equal(
+    afterAddingZeroProgram.data.students.byProgram.find(({ label }) => label === zeroProgram.name)
+      ?.count,
+    0,
+  );
+  assert.equal(
+    afterAddingZeroProgram.data.applications.total,
+    Object.values(afterAddingZeroProgram.data.applications.byStatus).reduce(
+      (sum, count) => sum + count,
+      0,
+    ),
+  );
+  const expectedApplicationStatuses = {
+    pending: 0,
+    approved: 0,
+    rejected: 0,
+    archived: 0,
+    other: 0,
+  };
+  for (const { status, count } of sqlApplicationStatuses) {
+    const applicationStatus = String(status || "").toLowerCase();
+    if (applicationStatus === "active" || applicationStatus === "approved") {
+      expectedApplicationStatuses.approved += count;
+    } else if (applicationStatus in expectedApplicationStatuses) {
+      expectedApplicationStatuses[applicationStatus] += count;
+    } else {
+      expectedApplicationStatuses.other += count;
+    }
+  }
+  assert.deepEqual(afterAddingZeroProgram.data.applications.byStatus, expectedApplicationStatuses);
+  const expectedAttendance = { present: 0, late: 0, absent: 0, excused: 0 };
+  for (const { status, count } of sqlAttendanceStatuses) expectedAttendance[status] = count;
+  assert.deepEqual(
+    {
+      present: afterAddingZeroProgram.data.attendance.present,
+      late: afterAddingZeroProgram.data.attendance.late,
+      absent: afterAddingZeroProgram.data.attendance.absent,
+      excused: afterAddingZeroProgram.data.attendance.excused,
+    },
+    expectedAttendance,
+  );
+  const attendanceDenominator =
+    expectedAttendance.present + expectedAttendance.late + expectedAttendance.absent;
+  assert.equal(afterAddingZeroProgram.data.attendance.denominator, attendanceDenominator);
+  assert.equal(
+    afterAddingZeroProgram.data.attendance.rate,
+    attendanceDenominator
+      ? ((expectedAttendance.present + expectedAttendance.late) / attendanceDenominator) * 100
+      : null,
+  );
+  assert.ok(
+    afterAddingZeroProgram.data.performance.classAverage === null ||
+      Number.isFinite(afterAddingZeroProgram.data.performance.classAverage),
+  );
+  const historicalAnalytics = await request(
+    "GET",
+    `/api/analytics?academicYearId=${historicalContext.academicYearId}&semesterId=${historicalContext.semesterId}`,
+    undefined,
+    adminToken,
+  );
+  assert.equal(historicalAnalytics.status, 200, JSON.stringify(historicalAnalytics.data));
+  assert.equal(historicalAnalytics.data.filters.academicYearId, historicalContext.academicYearId);
+  assert.equal(historicalAnalytics.data.filters.semesterId, historicalContext.semesterId);
+  assert.equal(
+    historicalAnalytics.data.enrollment.distinctStudents,
+    sqlHistoricalEnrollmentTotals.distinctStudents,
+  );
+  assert.equal(
+    historicalAnalytics.data.enrollment.subjectEnrollmentRecords,
+    sqlHistoricalEnrollmentTotals.subjectEnrollmentRecords,
+  );
+  assert.equal(historicalAnalytics.data.enrollment.byAcademicPeriod.length, 1);
+  const invalidFilter = await request(
+    "GET",
+    "/api/analytics?academicYearId=not-a-real-year",
+    undefined,
+    adminToken,
+  );
+  assert.equal(invalidFilter.status, 400);
+  const filteredAnalytics = await request(
+    "GET",
+    `/api/analytics?academicYearId=${academicContext.academicYearId}&semesterId=${academicContext.semesterId}&programId=${scopedSection.programId}&yearLevel=${encodeURIComponent(scopedSection.yearLevel)}&sectionId=${scopedSection.sectionId}`,
+    undefined,
+    adminToken,
+  );
+  assert.equal(filteredAnalytics.status, 200, JSON.stringify(filteredAnalytics.data));
+  assert.equal(
+    filteredAnalytics.data.enrollment.distinctStudents,
+    sqlScopedEnrollmentTotals.distinctStudents,
+  );
+  assert.equal(
+    filteredAnalytics.data.enrollment.subjectEnrollmentRecords,
+    sqlScopedEnrollmentTotals.subjectEnrollmentRecords,
+  );
+  assert.equal(
+    filteredAnalytics.data.enrollment.byProgram.find(
+      ({ label }) => label === scopedSection.programName,
+    )?.count,
+    sqlScopedEnrollmentTotals.distinctStudents,
+  );
+  assert.equal(
+    filteredAnalytics.data.enrollment.byYearLevel.find(
+      ({ label }) => label === scopedSection.yearLevel,
+    )?.count,
+    sqlScopedEnrollmentTotals.distinctStudents,
+  );
+  assert.equal(
+    filteredAnalytics.data.enrollment.bySection.find(
+      ({ label }) => label === scopedSection.sectionName,
+    )?.count,
+    sqlScopedEnrollmentTotals.distinctStudents,
+  );
+  const gradeAnalytics = await request(
+    "GET",
+    `/api/analytics?academicYearId=${academicContext.academicYearId}&semesterId=${academicContext.semesterId}&programId=${programs[0].id}&sectionId=synthetic-section-0`,
+    undefined,
+    adminToken,
+  );
+  assert.equal(gradeAnalytics.status, 200, JSON.stringify(gradeAnalytics.data));
+  assert.equal(gradeAnalytics.data.performance.gradedRecords, 1);
+  assert.equal(gradeAnalytics.data.performance.classAverage, 79.5);
+  assert.equal(gradeAnalytics.data.performance.prelimAverage, 79);
+  assert.equal(gradeAnalytics.data.performance.midtermAverage, 80);
+  assert.equal(gradeAnalytics.data.performance.finalAverage, null);
+  assert.equal(gradeAnalytics.data.performance.passingRate, 100);
+  assert.equal(gradeAnalytics.data.performance.failingRate, 0);
+  assert.equal(gradeAnalytics.data.performance.incompleteStudentCount, null);
+  assert.equal(
+    gradeAnalytics.data.performance.ungradedEnrollmentCount,
+    sqlSyntheticUngradedCount.count,
+    JSON.stringify({
+      filters: gradeAnalytics.data.filters,
+      enrollment: gradeAnalytics.data.enrollment,
+      performance: gradeAnalytics.data.performance,
+      sqlSyntheticUngradedCount,
+    }),
+  );
+  assert.equal(
+    gradeAnalytics.data.performance.gradeDistribution.find(({ label }) => label === "75–79")?.count,
+    1,
+  );
+  const emptyRangeAnalytics = await request(
+    "GET",
+    `/api/analytics?academicYearId=${academicContext.academicYearId}&semesterId=${academicContext.semesterId}&startDate=2099-01-01&endDate=2099-01-31`,
+    undefined,
+    adminToken,
+  );
+  assert.equal(emptyRangeAnalytics.status, 200, JSON.stringify(emptyRangeAnalytics.data));
+  assert.equal(emptyRangeAnalytics.data.attendance.rate, null);
+  assert.equal(emptyRangeAnalytics.data.applications.total, 0);
+  const studentToken = jwt.sign(
+    { id: syntheticUsers[0].id, role: "student", studentId: syntheticUsers[0].studentId },
+    jwtSecret,
+  );
+  const studentAnalyticsDenied = await request("GET", "/api/analytics", undefined, studentToken);
+  assert.equal(studentAnalyticsDenied.status, 403);
+
+  const databaseForRegistrar = openTestDatabase();
+  let registrar;
+  try {
+    registrar = await dbGet(
+      databaseForRegistrar,
+      "SELECT id FROM users WHERE role = 'registrar' AND status = 'active' LIMIT 1",
+    );
+  } finally {
+    await closeDatabase(databaseForRegistrar);
+  }
+  assert.ok(registrar, "analytics fixture must contain an active registrar");
+  const registrarToken = jwt.sign({ id: registrar.id, role: "registrar" }, jwtSecret);
+  const registrarAnalytics = await request("GET", "/api/analytics", undefined, registrarToken);
+  assert.equal(registrarAnalytics.status, 200, JSON.stringify(registrarAnalytics.data));
+
   const databaseForFaculty = openTestDatabase();
   let faculty;
   try {
@@ -665,7 +1057,14 @@ test("year-level analytics separate enrolled and approved students and match SQL
       undefined,
       facultyToken,
     );
+    const deniedComprehensiveAnalytics = await request(
+      "GET",
+      "/api/analytics",
+      undefined,
+      facultyToken,
+    );
     assert.equal(deniedUsers.status, 403);
     assert.equal(deniedAnalytics.status, 403);
+    assert.equal(deniedComprehensiveAnalytics.status, 403);
   }
 });

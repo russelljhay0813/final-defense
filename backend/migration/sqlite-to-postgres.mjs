@@ -12,6 +12,11 @@ const batchSize = 100;
 const signedBigintMin = -(2n ** 63n);
 const signedBigintMax = 2n ** 63n - 1n;
 const identifierQuote = (identifier) => `"${String(identifier).replaceAll('"', '""')}"`;
+// The supported legacy layout differs only by the absence of grades.maxPoints.
+const supportedSourceSchemas = new Map([
+  ["12420ee2d4bf554709f3f4abb86b2936649c3408a033d765595776132bdeb32d", 260],
+  ["c606e6e5dc6ff6f925a8e8e478a8d95f063217c37ac1b0ab686b2d828efde4a5", 259],
+]);
 
 export class MigrationError extends Error {
   constructor(code, stage, details = {}) {
@@ -266,6 +271,13 @@ async function readSource(database, sourceHash) {
   };
 }
 
+function sourceSchemaFingerprint(tables) {
+  const descriptor = tables
+    .map((table) => `${table.name}:${table.columns.map((column) => column.name).join(",")}`)
+    .join("\n");
+  return crypto.createHash("sha256").update(descriptor).digest("hex");
+}
+
 async function readDestinationSchema(database) {
   const tablesResult = await databaseQuery(
     database,
@@ -442,14 +454,19 @@ function validateDestinationSchema(source, destination) {
   }
   for (const table of source.tables) {
     const destinationColumns = destinationColumnsByTable.get(table.name) || [];
-    if (destinationColumns.length !== table.columns.length) {
-      throw new MigrationError("COLUMN_MAPPING_MISMATCH", "schema-validation", {
-        table: table.name,
-      });
-    }
     const sourceNames = table.columns.map((column) => column.name);
     const targetNames = destinationColumns.map((column) => column.column_name);
-    if (JSON.stringify(sourceNames) !== JSON.stringify(targetNames)) {
+    const hasMaximumPointsUpgrade =
+      table.name === "grades" &&
+      !sourceNames.includes("maxPoints") &&
+      targetNames.includes("maxPoints");
+    const comparableTargetNames = hasMaximumPointsUpgrade
+      ? targetNames.filter((name) => name !== "maxPoints")
+      : targetNames;
+    if (
+      comparableTargetNames.length !== sourceNames.length ||
+      JSON.stringify(sourceNames) !== JSON.stringify(comparableTargetNames)
+    ) {
       throw new MigrationError("COLUMN_MAPPING_MISMATCH", "schema-validation", {
         table: table.name,
       });
@@ -484,6 +501,21 @@ function validateDestinationSchema(source, destination) {
         });
       }
     }
+    if (hasMaximumPointsUpgrade) {
+      const maximumPointsColumn = destinationColumns.find(
+        (column) => column.column_name === "maxPoints",
+      );
+      if (
+        maximumPointsColumn?.data_type !== "double precision" ||
+        maximumPointsColumn?.is_nullable !== "NO" ||
+        normalizeDefault(maximumPointsColumn?.column_default) !== "100"
+      ) {
+        throw new MigrationError("COLUMN_MAPPING_MISMATCH", "schema-validation", {
+          table: table.name,
+          column: "maxPoints",
+        });
+      }
+    }
   }
 
   const sourcePrimaryKeys = source.tables.flatMap((table) =>
@@ -514,8 +546,22 @@ function validateDestinationSchema(source, destination) {
   ) {
     throw new MigrationError("FOREIGN_KEY_MAPPING_MISMATCH", "schema-validation");
   }
+  const destinationUniqueDefinitions = destination.uniqueDefinitions.map((definition) => {
+    const sourceGradeUnique = source.uniqueDefinitions.find(
+      (sourceDefinition) =>
+        sourceDefinition.table === "grades" &&
+        sourceDefinition.columns.length === 4 &&
+        definition.table === "grades" &&
+        definition.columns.length === 5 &&
+        definition.columns
+          .slice(0, 4)
+          .every((column, index) => column === sourceDefinition.columns[index]) &&
+        definition.columns[4] === "component",
+    );
+    return sourceGradeUnique ? { ...definition, columns: sourceGradeUnique.columns } : definition;
+  });
   if (
-    !compareDefinitions(source.uniqueDefinitions, destination.uniqueDefinitions, (key) => [
+    !compareDefinitions(source.uniqueDefinitions, destinationUniqueDefinitions, (key) => [
       key.table,
       key.isPrimary,
       key.columns,
@@ -565,7 +611,13 @@ function validateDestinationSchema(source, destination) {
   const destinationDefaults = destination.columns.filter(
     (column) => column.column_default !== null,
   ).length;
-  if (sourceDefaults !== destinationDefaults) {
+  const expectedAddedDefaults = source.tables.some(
+    (table) =>
+      table.name === "grades" && !table.columns.some((column) => column.name === "maxPoints"),
+  )
+    ? 1
+    : 0;
+  if (sourceDefaults + expectedAddedDefaults !== destinationDefaults) {
     throw new MigrationError("DEFAULT_MAPPING_MISMATCH", "schema-validation");
   }
 }
@@ -886,6 +938,9 @@ function preflightValues(source, destinationSchema) {
           sourceColumn.name,
         );
       }
+      if (table.name === "grades" && !table.columns.some((column) => column.name === "maxPoints")) {
+        converted.maxPoints = 100;
+      }
       return converted;
     });
     convertedRowsByTable.set(table.name, convertedRows);
@@ -1113,7 +1168,12 @@ export async function migrateSqliteToPostgres({
     if ((await sha256File(canonicalSource)) !== actualHash) {
       throw new MigrationError("SOURCE_CHANGED_DURING_SCAN", "source-verification");
     }
-    if (source.tableNames.length !== 29 || source.columnCount !== 259) {
+    const supportedColumnCount = supportedSourceSchemas.get(sourceSchemaFingerprint(source.tables));
+    if (
+      source.tableNames.length !== 29 ||
+      supportedColumnCount === undefined ||
+      source.columnCount !== supportedColumnCount
+    ) {
       throw new MigrationError("SOURCE_SCHEMA_UNEXPECTED", "source-preflight");
     }
     currentStage = "destination-schema";

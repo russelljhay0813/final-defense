@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { all, get, initDb, openDb, run, withTransaction } from "./db.js";
+import { assignVariedMockSchedules } from "./schedule/mock-schedule.js";
 
 if (process.env.DATABASE_URL && !process.env.PIAT_DB_PATH) {
   throw new Error("The test-data seeder cannot run against a PostgreSQL DATABASE_URL.");
@@ -430,6 +431,7 @@ async function seed(db) {
   if (!faculty.length)
     throw new Error("No active faculty records exist; the seed will not invent faculty.");
   await assignFacultyToOfferings(db, faculty);
+  await assignVariedMockSchedules(db);
   await ensureFacultyCredentials(db);
   const existingMock = await get(
     db,

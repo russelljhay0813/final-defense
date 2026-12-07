@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import { StatCard } from "@/components/StatCard";
 import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
@@ -33,15 +34,20 @@ const initialStats: RegistrarDashboardStats = {
 function RegistrarDashboard() {
   const { user } = useAuth();
   const [stats, setStats] = useState<RegistrarDashboardStats>(initialStats);
-  const [recentActivities, setRecentActivities] = useState<any[]>([]);
+  const [recentActivities, setRecentActivities] = useState<
+    RegistrarDashboardStats["recentActivities"]
+  >([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadStats = async () => {
     try {
       const data = await fetchRegistrarDashboardStats();
       setStats(data);
       setRecentActivities(data.recentActivities ?? []);
-    } catch {
-      // silent
+      setLoadError(null);
+    } catch (error) {
+      console.error("Failed to load registrar dashboard data.", error);
+      setLoadError("Unable to refresh dashboard data. Please try again later.");
     }
   };
 
@@ -70,21 +76,29 @@ function RegistrarDashboard() {
             title: "Pending Applications",
             value: stats.pendingApplications,
             icon: Users,
-            trend: { value: "Awaiting review", positive: false },
+            subtitle: "Awaiting review",
+            to: "/dashboard/registrar/registrations",
           },
           {
             title: "Approved Students",
             value: stats.approvedStudents,
             icon: UserCheck,
             trend: { value: "Active", positive: true },
+            to: "/dashboard/registrar/students",
           },
           {
             title: "Pending Enrollments",
             value: stats.pendingEnrollments,
             icon: ClipboardList,
             trend: { value: "Current term", positive: true },
+            to: "/dashboard/registrar/enrollment",
           },
-          { title: "Active Students", value: stats.activeStudents, icon: GraduationCap },
+          {
+            title: "Active Students",
+            value: stats.activeStudents,
+            icon: GraduationCap,
+            to: "/dashboard/registrar/students",
+          },
         ].map((stat, i) => (
           <motion.div
             key={stat.title}
@@ -92,20 +106,42 @@ function RegistrarDashboard() {
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: i * 0.1 }}
           >
-            <StatCard {...stat} />
+            <Link
+              to={stat.to}
+              aria-label={`View ${stat.title}`}
+              className="block rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <StatCard {...stat} />
+            </Link>
           </motion.div>
         ))}
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {[
-          { title: "Total Subject Offerings", value: stats.totalSubjects, icon: BookOpen },
-          { title: "Assigned Faculty", value: stats.assignedFaculty, icon: Users },
-          { title: "Programs Offered", value: stats.programsOffered, icon: Building2 },
+          {
+            title: "Total Subject Offerings",
+            value: stats.totalSubjects,
+            icon: BookOpen,
+            to: "/dashboard/registrar/subjects",
+          },
+          {
+            title: "Assigned Faculty",
+            value: stats.assignedFaculty,
+            icon: Users,
+            to: "/dashboard/registrar/faculty",
+          },
+          {
+            title: "Programs Offered",
+            value: stats.programsOffered,
+            icon: Building2,
+            to: "/dashboard/registrar/curriculum",
+          },
           {
             title: "Eligible for Re-enrollment",
             value: stats.eligibleReenrollment,
             icon: RefreshCw,
+            to: "/dashboard/registrar/reenrollment",
           },
         ].map((stat, i) => (
           <motion.div
@@ -114,10 +150,22 @@ function RegistrarDashboard() {
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: i * 0.1 + 0.4 }}
           >
-            <StatCard {...stat} />
+            <Link
+              to={stat.to}
+              aria-label={`View ${stat.title}`}
+              className="block rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <StatCard {...stat} />
+            </Link>
           </motion.div>
         ))}
       </div>
+
+      {loadError && (
+        <p className="text-sm text-destructive" role="alert">
+          {loadError}
+        </p>
+      )}
 
       <div className="rounded-xl border bg-card p-5 shadow-sm">
         <h2 className="font-heading text-sm font-semibold text-card-foreground">
@@ -133,8 +181,11 @@ function RegistrarDashboard() {
                 className="flex items-center justify-between rounded-lg bg-muted/50 px-4 py-3"
               >
                 <span className="text-sm font-medium text-foreground">{a.message}</span>
-                <span className="text-xs text-muted-foreground">
-                  {a.date ? new Date(a.date).toLocaleString() : ""}
+                <span className="text-right text-xs text-muted-foreground">
+                  {a.actor && <span className="block">By {a.actor}</span>}
+                  {a.date && Number.isFinite(new Date(a.date).getTime())
+                    ? new Date(a.date).toLocaleString()
+                    : "Time unavailable"}
                 </span>
               </div>
             ))

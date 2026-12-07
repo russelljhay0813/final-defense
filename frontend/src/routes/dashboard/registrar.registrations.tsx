@@ -118,6 +118,7 @@ function RegistrarRegistrations() {
     successful: { id: string; studentId: string; status: string }[];
     failed: { id: string; error: string; details?: string[] }[];
   } | null>(null);
+  const [advancedFiltersOpen, setAdvancedFiltersOpen] = useState(false);
 
   const filters = useMemo<StudentApplicationFilters>(
     () => ({
@@ -476,24 +477,6 @@ function RegistrarRegistrations() {
               ))}
             </select>
           </label>
-          <label className="grid gap-1 text-xs text-muted-foreground">
-            Submitted from
-            <input
-              type="date"
-              value={submittedFrom}
-              onChange={(event) => changeFilters(() => setSubmittedFrom(event.target.value))}
-              className="rounded-lg border bg-background px-3 py-2 text-sm text-foreground"
-            />
-          </label>
-          <label className="grid gap-1 text-xs text-muted-foreground">
-            Submitted through
-            <input
-              type="date"
-              value={submittedTo}
-              onChange={(event) => changeFilters(() => setSubmittedTo(event.target.value))}
-              className="rounded-lg border bg-background px-3 py-2 text-sm text-foreground"
-            />
-          </label>
           <button
             type="button"
             onClick={clearFilters}
@@ -502,11 +485,46 @@ function RegistrarRegistrations() {
             Clear filters
           </button>
         </div>
+        <div>
+          <button
+            type="button"
+            aria-expanded={advancedFiltersOpen}
+            onClick={() => setAdvancedFiltersOpen((open) => !open)}
+            className="text-sm font-medium text-accent hover:underline"
+          >
+            {advancedFiltersOpen ? "Hide advanced filters" : "Advanced filters"}
+            {(submittedFrom || submittedTo) && " · Date range active"}
+          </button>
+          {advancedFiltersOpen && (
+            <div className="mt-3 flex flex-wrap items-end gap-3">
+              <label className="grid gap-1 text-xs text-muted-foreground">
+                Submitted from
+                <input
+                  type="date"
+                  value={submittedFrom}
+                  onChange={(event) => changeFilters(() => setSubmittedFrom(event.target.value))}
+                  className="rounded-lg border bg-background px-3 py-2 text-sm text-foreground"
+                />
+              </label>
+              <label className="grid gap-1 text-xs text-muted-foreground">
+                Submitted through
+                <input
+                  type="date"
+                  value={submittedTo}
+                  onChange={(event) => changeFilters(() => setSubmittedTo(event.target.value))}
+                  className="rounded-lg border bg-background px-3 py-2 text-sm text-foreground"
+                />
+              </label>
+            </div>
+          )}
+        </div>
       </section>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-sm font-medium text-foreground">{list.total} results</span>
+          {list.total > 0 && (
+            <span className="text-sm font-medium text-foreground">{list.total} results</span>
+          )}
           {selectedIds.size > 0 && (
             <>
               <span className="text-sm text-muted-foreground">{selectedIds.size} selected</span>

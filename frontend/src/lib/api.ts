@@ -681,8 +681,10 @@ export interface StudentEnrollment {
   subjectTitle?: string;
   units?: number;
   academicYear?: string;
+  academicYearId?: string;
   academicYearCode?: string;
   semester?: string;
+  semesterId?: string;
   semesterName?: string;
   programName?: string;
   yearLevel?: string;
@@ -731,6 +733,7 @@ export interface GradeEntry {
   studentId: string; // UUID
   subjectOfferingId: string;
   grade: number;
+  maxPoints?: number;
   remarks?: string;
   submittedAt: number;
   period?: "prelim" | "midterm" | "final" | "overall";
@@ -766,6 +769,7 @@ export async function saveGrade(grade: {
   studentId: string; // human-readable studentId
   subjectOfferingId: string;
   grade: number;
+  maxPoints?: number;
   remarks?: string;
   period?: "prelim" | "midterm" | "final" | "overall";
   type?: "activity" | "quiz" | "exam" | "overall";
@@ -854,11 +858,13 @@ export async function addOrUpdateGrade(
   type?: "activity" | "quiz" | "exam" | "overall",
   component?: string,
   status?: GradeEntry["status"],
+  maxPoints?: number,
 ): Promise<GradeEntry> {
   return saveGrade({
     studentId,
     subjectOfferingId,
     grade,
+    maxPoints,
     remarks,
     period,
     type,
@@ -1066,11 +1072,21 @@ export async function fetchEligibleReenrollments(): Promise<EligibleReenrollment
   return request<EligibleReenrollment[]>("/api/students/eligible-for-reenrollment");
 }
 
+export interface ReenrollmentResult {
+  studentId: string;
+  target: {
+    academicYear: string;
+    yearLevel: string;
+    semester: string;
+  };
+  enrollmentsCreated: number;
+}
+
 export async function reenrollStudent(
   studentId: string,
   data: { nextSemester?: string; nextYear?: string; nextAcademicYear?: string },
-): Promise<any> {
-  return request<any>(`/api/students/${encodeURIComponent(studentId)}/reenroll`, {
+): Promise<ReenrollmentResult> {
+  return request<ReenrollmentResult>(`/api/students/${encodeURIComponent(studentId)}/reenroll`, {
     method: "POST",
     body: JSON.stringify(data),
   });
@@ -1180,7 +1196,7 @@ export interface RegistrarDashboardStats {
   assignedFaculty: number;
   programsOffered: number;
   eligibleReenrollment: number;
-  recentActivities: { type: string; message: string; date: string }[];
+  recentActivities: { type: string; message: string; actor?: string; date: string | null }[];
 }
 
 export async function fetchRegistrarDashboardStats(): Promise<RegistrarDashboardStats> {
@@ -1218,6 +1234,153 @@ export interface AdminAnalytics {
 
 export async function fetchAdminAnalytics(): Promise<AdminAnalytics> {
   return request<AdminAnalytics>("/api/dashboard/analytics");
+}
+
+export interface AnalyticsChartValue {
+  label: string;
+  count: number;
+}
+
+export interface AnalyticsFilter {
+  academicYearId?: string;
+  semesterId?: string;
+  programId?: string;
+  yearLevel?: string;
+  sectionId?: string;
+  startDate?: string;
+  endDate?: string;
+}
+
+export interface AnalyticsDashboardData {
+  filters: {
+    academicYearId: string;
+    academicYear: string;
+    semesterId: string;
+    semester: string;
+    programId: string;
+    program: string;
+    yearLevel: string;
+    sectionId: string;
+    section: string;
+    startDate: string | null;
+    endDate: string | null;
+  };
+  filterOptions: {
+    academicYears: { id: string; name: string }[];
+    semesters: { id: string; name: string; sequence: number }[];
+    programs: { id: string; name: string }[];
+    yearLevels: string[];
+    sections: { id: string; name: string; programId: string | null; yearLevel: string | null }[];
+  };
+  overview: {
+    totalStudents: number;
+    activeStudents: number;
+    pendingStudents: number;
+    inactiveStudents: number;
+    otherStudentStatuses: number;
+    activeFaculty: number;
+    totalEnrolledStudents: number;
+    subjectEnrollmentRecords: number;
+    activeOfferings: number;
+  };
+  students: {
+    byProgram: AnalyticsChartValue[];
+    byYearLevel: AnalyticsChartValue[];
+    bySection: AnalyticsChartValue[];
+    newVsReturning: { newStudents: number; returningStudents: number } | null;
+    populationDistribution: AnalyticsChartValue[];
+  };
+  enrollment: {
+    distinctStudents: number;
+    subjectEnrollmentRecords: number;
+    byProgram: AnalyticsChartValue[];
+    byYearLevel: AnalyticsChartValue[];
+    bySection: AnalyticsChartValue[];
+    byAcademicPeriod: AnalyticsChartValue[];
+    byAcademicYear: AnalyticsChartValue[];
+    newVsReturning: { newStudents: number; returningStudents: number } | null;
+    offerings: {
+      total: number;
+      full: number;
+      hasCapacity: number;
+      unknownCapacity: number;
+      availableSeats: number;
+    };
+  };
+  performance: {
+    classAverage: number | null;
+    byProgram: { label: string; average: number | null; gradedRecords: number }[];
+    gradeDistribution: AnalyticsChartValue[];
+    passingRate: number | null;
+    failingRate: number | null;
+    passingThreshold: number;
+    prelimAverage: number | null;
+    midtermAverage: number | null;
+    finalAverage: number | null;
+    incompleteStudentCount: number | null;
+    ungradedEnrollmentCount: number;
+    gradedRecords: number;
+    topStudents: { name: string; average: number }[];
+    atRiskStudents: null;
+    riskCriteriaAvailable: boolean;
+  };
+  attendance: {
+    present: number;
+    late: number;
+    absent: number;
+    excused: number;
+    rate: number | null;
+    denominator: number;
+    denominatorDefinition: string;
+    byProgram: { label: string; present: number; late: number; absent: number; excused: number }[];
+    byYearLevel: {
+      label: string;
+      present: number;
+      late: number;
+      absent: number;
+      excused: number;
+    }[];
+    bySubject: { label: string; present: number; late: number; absent: number; excused: number }[];
+    weeklyTrend: AnalyticsChartValue[];
+    monthlyTrend: AnalyticsChartValue[];
+    frequentAbsences: null;
+  };
+  faculty: {
+    activeFaculty: number;
+    assignedOfferings: number;
+    byDepartment: AnalyticsChartValue[];
+    averageWorkloadUnits: number | null;
+    unassignedOfferings: number;
+    workload: { name: string; department: string; offerings: number; units: number }[];
+    evaluationAverage: number | null;
+  };
+  applications: {
+    total: number;
+    byStatus: {
+      pending: number;
+      approved: number;
+      rejected: number;
+      archived: number;
+      other: number;
+    };
+    statusDistribution: AnalyticsChartValue[];
+    monthlySubmissions: AnalyticsChartValue[];
+    monthlyDecisions: AnalyticsChartValue[];
+    monthlyApprovals: AnalyticsChartValue[];
+    averageProcessingDays: number | null;
+    archivedStatusAvailable: boolean;
+  };
+}
+
+export async function fetchAnalytics(
+  filters: AnalyticsFilter = {},
+): Promise<AnalyticsDashboardData> {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) {
+    if (value) params.set(key, value);
+  }
+  const query = params.toString();
+  return request<AnalyticsDashboardData>(`/api/analytics${query ? `?${query}` : ""}`);
 }
 
 export async function updateUserApi(
@@ -1269,8 +1432,21 @@ export async function fetchReportEnrollment(
   return request<EnrollmentReport>(`/api/reports/enrollment${query}`);
 }
 
-export async function fetchReportFacultyLoad(): Promise<any[]> {
-  return request<any[]>("/api/reports/faculty-load");
+export interface FacultyLoadReportEntry {
+  facultyId: string;
+  name: string;
+  subjectCount: number;
+  totalUnits: number;
+}
+
+export async function fetchReportFacultyLoad(
+  filters: { academicYearId?: string; semesterId?: string } = {},
+): Promise<FacultyLoadReportEntry[]> {
+  const params = new URLSearchParams();
+  if (filters.academicYearId) params.set("academicYearId", filters.academicYearId);
+  if (filters.semesterId) params.set("semesterId", filters.semesterId);
+  const query = params.toString() ? `?${params.toString()}` : "";
+  return request<FacultyLoadReportEntry[]>(`/api/reports/faculty-load${query}`);
 }
 
 export interface StudentReportEntry {
@@ -1286,8 +1462,18 @@ export async function fetchReportStudents(): Promise<StudentReportEntry[]> {
   return request<StudentReportEntry[]>("/api/reports/students");
 }
 
-export async function fetchReportCurriculum(): Promise<any[]> {
-  return request<any[]>("/api/reports/curriculum");
+export interface CurriculumReportEntry {
+  id: string;
+  programName: string;
+  yearLevel: string;
+  semester: string;
+  subjectCode: string;
+  subjectTitle: string;
+  units: number;
+}
+
+export async function fetchReportCurriculum(): Promise<CurriculumReportEntry[]> {
+  return request<CurriculumReportEntry[]>("/api/reports/curriculum");
 }
 
 // ---------- FACULTY EVALUATIONS ----------

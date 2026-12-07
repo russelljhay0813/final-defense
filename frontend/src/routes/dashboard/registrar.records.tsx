@@ -13,6 +13,12 @@ import {
   fetchAttendanceRecords,
   fetchSubjectOfferings,
   finalizeStudentRecords,
+  fetchAcademicMetadata,
+  type AcademicMetadata,
+  type StudentEnrollment,
+  type GradeEntry,
+  type SubjectOffering,
+  type AttendanceRecord,
 } from "@/lib/api";
 import { useSubjects } from "@/lib/subjects-store";
 import { RegistrarBreadcrumb } from "@/components/RegistrarBreadcrumb";
@@ -32,16 +38,37 @@ export const Route = createFileRoute("/dashboard/registrar/records")({
   component: RegistrarRecords,
 });
 
+function sumDistinctEnrollmentUnits(enrollments: StudentEnrollment[]): number {
+  const unitsByOffering = new Map<string, number>();
+  for (const enrollment of enrollments) {
+    const units = Number(enrollment.units);
+    if (
+      enrollment.status !== "dropped" &&
+      Number.isFinite(units) &&
+      units >= 0 &&
+      !unitsByOffering.has(enrollment.subjectOfferingId)
+    ) {
+      unitsByOffering.set(enrollment.subjectOfferingId, units);
+    }
+  }
+  return Array.from(unitsByOffering.values()).reduce((total, units) => total + units, 0);
+}
+
 function RegistrarRecords() {
   const subjects = useSubjects();
   const [students, setStudents] = useState<StudentRegistration[]>([]);
-  const [gradesMap, setGradesMap] = useState<Record<string, any[]>>({});
-  const [attendanceMap, setAttendanceMap] = useState<Record<string, any[]>>({});
+  const [gradesMap, setGradesMap] = useState<Record<string, GradeEntry[]>>({});
+  const [attendanceMap, setAttendanceMap] = useState<Record<string, AttendanceRecord[]>>({});
   const [search, setSearch] = useState("");
   const [selectedStudent, setSelectedStudent] = useState<StudentRegistration | null>(null);
-  const [studentAttendance, setStudentAttendance] = useState<any[]>([]);
+  const [studentAttendance, setStudentAttendance] = useState<AttendanceRecord[]>([]);
   const [loadingAttendance, setLoadingAttendance] = useState(false);
-  const [offerings, setOfferings] = useState<any[]>([]);
+  const [offerings, setOfferings] = useState<SubjectOffering[]>([]);
+  const [enrollments, setEnrollments] = useState<StudentEnrollment[]>([]);
+  const [academicMetadata, setAcademicMetadata] = useState<AcademicMetadata | null>(null);
+  const [academicYearId, setAcademicYearId] = useState("all");
+  const [semesterId, setSemesterId] = useState("all");
+  const [recordLoadError, setRecordLoadError] = useState<string | null>(null);
   const [finalizeStudent, setFinalizeStudent] = useState<StudentRegistration | null>(null);
   const [finalizing, setFinalizing] = useState(false);
   const [page, setPage] = useState(1);
@@ -51,8 +78,9 @@ function RegistrarRecords() {
     try {
       const approved = await getRegistrations();
       setStudents(approved.filter((s) => s.status === "approved"));
-    } catch {
-      setStudents([]);
+    } catch (error) {
+      console.error("Failed to load academic-record students.", error);
+      setRecordLoadError("Unable to load academic records. Please try again later.");
     }
   }, []);
 
@@ -60,16 +88,40 @@ function RegistrarRecords() {
     try {
       const grades = await fetchGrades();
       const approvedStudents = (await getRegistrations()).filter((s) => s.status === "approved");
-      const map: Record<string, any[]> = {};
+      const map: Record<string, GradeEntry[]> = {};
       for (const student of approvedStudents) {
         // student.id is the UUID
-        const studentGrades = grades.filter((g: any) => g.studentId === student.id);
+        const studentGrades = grades.filter((grade) => grade.studentId === student.id);
         map[student.id] = studentGrades;
       }
       setGradesMap(map);
-    } catch {
-      setGradesMap({});
+    } catch (error) {
+      console.error("Failed to load academic-record grades.", error);
+      setRecordLoadError("Unable to load academic records. Please try again later.");
     }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([fetchAcademicMetadata(), fetchEnrollments()])
+      .then(([metadata, enrollmentRows]) => {
+        if (cancelled) return;
+        setAcademicMetadata(metadata);
+        setEnrollments(enrollmentRows);
+        if (metadata.currentContext) {
+          setAcademicYearId(metadata.currentContext.academicYearId);
+          setSemesterId(metadata.currentContext.semesterId);
+        }
+      })
+      .catch((error: unknown) => {
+        console.error("Failed to load academic-record filters or enrollments.", error);
+        if (!cancelled) {
+          setRecordLoadError("Unable to load academic records. Please try again later.");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -102,21 +154,16 @@ function RegistrarRecords() {
   );
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const pagedStudents = filtered.slice((page - 1) * pageSize, page * pageSize);
+  const availableSemesters =
+    academicYearId === "all"
+      ? (academicMetadata?.semesters ?? [])
+      : (academicMetadata?.semesters.filter(
+          (semester) => semester.academicYearId === academicYearId,
+        ) ?? []);
 
   useEffect(() => {
     setPage(1);
   }, [search, pageSize]);
-
-  const getAcademicStanding = (studentId: string) => {
-    const grades = gradesMap[studentId] || [];
-    if (grades.length === 0) return "No grades yet";
-    const avg = grades.reduce((sum, g: any) => sum + g.grade, 0) / grades.length;
-    if (avg >= 90) return "Excellent";
-    if (avg >= 85) return "Very Good";
-    if (avg >= 80) return "Good";
-    if (avg >= 75) return "Passing";
-    return "Needs Improvement";
-  };
 
   const handleView = async (student: StudentRegistration) => {
     setSelectedStudent(student);
@@ -153,9 +200,9 @@ function RegistrarRecords() {
         toast.success(`Academic records finalized. ${result.finalizedCount} records updated.`);
       });
       loadGrades();
-    } catch (err: any) {
+    } catch (err: unknown) {
       import("sonner").then(({ toast }) => {
-        toast.error(err?.message || "Failed to finalize records.");
+        toast.error(err instanceof Error ? err.message : "Failed to finalize grades.");
       });
     } finally {
       setFinalizing(false);
@@ -190,8 +237,61 @@ function RegistrarRecords() {
         )}
       </div>
 
+      <div className="grid gap-3 rounded-xl border bg-card p-4 sm:grid-cols-2">
+        <label className="grid gap-1 text-xs font-medium text-muted-foreground">
+          Academic year
+          <select
+            aria-label="Academic records academic year"
+            value={academicYearId}
+            onChange={(event) => {
+              const nextYearId = event.target.value;
+              setAcademicYearId(nextYearId);
+              if (
+                nextYearId !== "all" &&
+                !academicMetadata?.semesters.some(
+                  (semester) =>
+                    semester.id === semesterId && semester.academicYearId === nextYearId,
+                )
+              ) {
+                setSemesterId("all");
+              }
+            }}
+            className="rounded-md border bg-background px-3 py-2 text-sm text-foreground"
+          >
+            <option value="all">All academic years</option>
+            {academicMetadata?.years.map((year) => (
+              <option key={year.id} value={year.id}>
+                {year.code}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="grid gap-1 text-xs font-medium text-muted-foreground">
+          Semester
+          <select
+            aria-label="Academic records semester"
+            value={semesterId}
+            onChange={(event) => setSemesterId(event.target.value)}
+            className="rounded-md border bg-background px-3 py-2 text-sm text-foreground"
+          >
+            <option value="all">All semesters</option>
+            {availableSemesters.map((semester) => (
+              <option key={semester.id} value={semester.id}>
+                {semester.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      {recordLoadError && (
+        <p className="text-sm text-destructive" role="alert">
+          {recordLoadError}
+        </p>
+      )}
+
       <div className="overflow-x-auto rounded-xl border bg-card shadow-sm">
-        <table className="w-full min-w-[900px] text-sm">
+        <table className="w-full min-w-[1100px] text-sm">
           <thead>
             <tr className="border-b bg-muted/50">
               <th className="px-4 py-3 text-left font-medium text-muted-foreground">Student ID</th>
@@ -201,27 +301,37 @@ function RegistrarRecords() {
               <th className="px-4 py-3 text-left font-medium text-muted-foreground">GPA</th>
               <th
                 className="px-4 py-3 text-left font-medium text-muted-foreground"
-                title="Units from finalized grades of at least 75"
+                title="Units from distinct non-dropped enrollment records in the selected academic year and semester."
               >
-                Total Units
+                Term Units
               </th>
-              <th className="px-4 py-3 text-left font-medium text-muted-foreground">Status</th>
+              <th
+                className="px-4 py-3 text-left font-medium text-muted-foreground"
+                title="Distinct non-dropped enrollment units across all academic terms."
+              >
+                Cumulative Units
+              </th>
+              <th className="px-4 py-3 text-left font-medium text-muted-foreground">
+                Registration
+              </th>
               <th className="px-4 py-3 text-left font-medium text-muted-foreground">Actions</th>
             </tr>
           </thead>
           <tbody>
             {pagedStudents.map((r, i) => {
               const grades = gradesMap[r.id] || [];
-              const avg =
-                grades.length > 0
-                  ? grades.reduce((sum, g: any) => sum + g.grade, 0) / grades.length
-                  : null;
-              // Count units only from passing, finalized academic records.
-              const totalUnits = grades.reduce((sum, g: any) => {
-                if (g.status !== "finalized" || Number(g.grade) < 75) return sum;
-                const offering = offerings.find((o) => o.id === g.subjectOfferingId);
-                return sum + (offering?.units || 0);
-              }, 0);
+              const studentEnrollments = enrollments.filter(
+                (enrollment) => enrollment.studentId === r.id,
+              );
+              const termUnits = sumDistinctEnrollmentUnits(
+                studentEnrollments.filter(
+                  (enrollment) =>
+                    (academicYearId === "all" || enrollment.academicYearId === academicYearId) &&
+                    (semesterId === "all" || enrollment.semesterId === semesterId),
+                ),
+              );
+              const cumulativeUnits = sumDistinctEnrollmentUnits(studentEnrollments);
+              const hasFinalizedGrades = grades.some((grade) => grade.status === "finalized");
               return (
                 <motion.tr
                   key={r.id}
@@ -239,9 +349,18 @@ function RegistrarRecords() {
                   <td className="px-4 py-3 text-muted-foreground">{r.program}</td>
                   <td className="px-4 py-3 text-muted-foreground">{r.yearLevel}</td>
                   <td className="px-4 py-3 font-medium text-foreground">
-                    {avg !== null ? avg.toFixed(2) : "—"}
+                    <span
+                      title={
+                        hasFinalizedGrades
+                          ? "A PIAT grade-point conversion policy is not configured."
+                          : "Grades are pending."
+                      }
+                    >
+                      {hasFinalizedGrades ? "N/A" : "Pending"}
+                    </span>
                   </td>
-                  <td className="px-4 py-3 text-muted-foreground">{totalUnits}</td>
+                  <td className="px-4 py-3 text-muted-foreground">{termUnits}</td>
+                  <td className="px-4 py-3 text-muted-foreground">{cumulativeUnits}</td>
                   <td className="px-4 py-3">
                     <span
                       className={
@@ -251,9 +370,9 @@ function RegistrarRecords() {
                       }
                     >
                       {r.status === "approved"
-                        ? "Enrolled"
+                        ? "Approved"
                         : r.status === "rejected"
-                          ? "Dropped"
+                          ? "Rejected"
                           : "Pending"}
                     </span>
                   </td>
@@ -268,8 +387,9 @@ function RegistrarRecords() {
                       <button
                         onClick={() => setFinalizeStudent(r)}
                         className="inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs font-medium text-foreground hover:bg-muted"
+                        title="Finalize submitted grades. Finalized grades cannot be changed through the normal grade-entry workflow."
                       >
-                        <CheckCircle2 className="h-3.5 w-3.5" /> Finalize
+                        <CheckCircle2 className="h-3.5 w-3.5" /> Finalize Grades
                       </button>
                       <button
                         onClick={handlePrint}
@@ -284,7 +404,7 @@ function RegistrarRecords() {
             })}
             {pagedStudents.length === 0 && (
               <tr>
-                <td colSpan={8} className="px-4 py-8 text-center text-muted-foreground">
+                <td colSpan={9} className="px-4 py-8 text-center text-muted-foreground">
                   {students.length === 0
                     ? "No approved academic records are available."
                     : "No records match your search."}
@@ -337,11 +457,11 @@ function RegistrarRecords() {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Finalize academic records?</AlertDialogTitle>
+            <AlertDialogTitle>Finalize grades?</AlertDialogTitle>
             <AlertDialogDescription>
               {finalizeStudent
-                ? `Finalize all eligible records for ${finalizeStudent.firstName} ${finalizeStudent.lastName} (${finalizeStudent.studentId}). Finalized records may restrict further changes.`
-                : "This action may restrict further changes."}
+                ? `Finalize submitted grades for ${finalizeStudent.firstName} ${finalizeStudent.lastName} (${finalizeStudent.studentId}). Finalized grades cannot be changed through the normal grade-entry workflow.`
+                : "Finalized grades cannot be changed through the normal grade-entry workflow."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -353,7 +473,7 @@ function RegistrarRecords() {
                 if (finalizeStudent) void handleFinalizeRecords(finalizeStudent);
               }}
             >
-              {finalizing ? "Finalizing..." : "Finalize Records"}
+              {finalizing ? "Finalizing..." : "Finalize Grades"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -386,9 +506,11 @@ function RegistrarRecords() {
 
             <div className="mt-4 grid gap-4 sm:grid-cols-3">
               <div className="rounded-lg border bg-muted/30 p-3">
-                <p className="text-xs text-muted-foreground">Academic Standing</p>
+                <p className="text-xs text-muted-foreground">Grade Status</p>
                 <p className="font-heading text-base font-bold text-foreground">
-                  {getAcademicStanding(selectedStudent.id)}
+                  {gradesMap[selectedStudent.id]?.some((grade) => grade.status === "finalized")
+                    ? "Grades finalized"
+                    : "Grades pending"}
                 </p>
               </div>
               <div className="rounded-lg border bg-muted/30 p-3">
@@ -408,14 +530,16 @@ function RegistrarRecords() {
                 )}
               </div>
               <div className="rounded-lg border bg-muted/30 p-3">
-                <p className="text-xs text-muted-foreground">GPA</p>
+                <p
+                  className="text-xs text-muted-foreground"
+                  title="A PIAT grade-point conversion policy is not configured."
+                >
+                  GPA
+                </p>
                 <p className="font-heading text-base font-bold text-foreground">
-                  {gradesMap[selectedStudent.id]?.length > 0
-                    ? (
-                        gradesMap[selectedStudent.id].reduce((sum, g: any) => sum + g.grade, 0) /
-                        gradesMap[selectedStudent.id].length
-                      ).toFixed(2)
-                    : "—"}
+                  {gradesMap[selectedStudent.id]?.some((grade) => grade.status === "finalized")
+                    ? "N/A"
+                    : "Pending"}
                 </p>
               </div>
             </div>
@@ -443,7 +567,7 @@ function RegistrarRecords() {
                     </tr>
                   </thead>
                   <tbody>
-                    {gradesMap[selectedStudent.id]?.map((g: any, idx: number) => {
+                    {gradesMap[selectedStudent.id]?.map((g: GradeEntry, idx: number) => {
                       const offering = offerings.find((o) => o.id === g.subjectOfferingId);
                       return (
                         <tr key={g.id} className={idx > 0 ? "border-t" : ""}>
