@@ -807,6 +807,34 @@ export async function deleteGradeApi(studentId: string, offeringId: string): Pro
   );
 }
 
+export interface GradebookExportData {
+  offering: {
+    id: string;
+    subjectCode: string;
+    subjectTitle: string;
+    units: number;
+    academicYear: string;
+    semester: string;
+    sectionName: string;
+    facultyName?: string | null;
+  };
+  generatedAt: number;
+  passingThreshold: number;
+  rows: Array<{
+    studentId: string;
+    name: string;
+    periodResults: Record<string, number | null>;
+    components: Record<string, Array<{ grade: number; maxPoints: number; component: string }>>;
+    finalGrade: number | null;
+    remarks: string;
+    finalized: boolean;
+  }>;
+}
+
+export async function fetchGradebookExport(offeringId: string): Promise<GradebookExportData> {
+  return request<GradebookExportData>(`/api/gradebook/${encodeURIComponent(offeringId)}/export`);
+}
+
 // ---------- ATTENDANCE (using subjectOfferingId) ----------
 export interface AttendanceRecord {
   id: string;

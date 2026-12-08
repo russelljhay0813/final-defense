@@ -896,9 +896,7 @@ export async function buildAnalytics(db, query) {
       late: attendanceCounts.late,
       absent: attendanceCounts.absent,
       excused: attendanceCounts.excused,
-      rate: countedAttendance
-        ? ((attendanceCounts.present + attendanceCounts.late) / countedAttendance) * 100
-        : null,
+      rate: countedAttendance ? (attendanceCounts.present / countedAttendance) * 100 : null,
       denominator: countedAttendance,
       denominatorDefinition: "Present + late + absent; excused records excluded.",
       byProgram: countAttendance(attendanceRows, "program"),

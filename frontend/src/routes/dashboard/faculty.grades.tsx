@@ -20,6 +20,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { toast } from "sonner";
+import { jsPDF } from "jspdf";
 import { FacultyBreadcrumb } from "@/components/FacultyBreadcrumb";
 import {
   addOrUpdateGrade,
@@ -27,6 +28,7 @@ import {
   fetchFacultyOfferings,
   getStoredFacultyTermFilters,
   fetchGrades,
+  fetchGradebookExport,
   type GradeEntry,
   type SubjectOffering,
 } from "@/lib/api";
@@ -424,6 +426,194 @@ function FacultyGrades() {
     URL.revokeObjectURL(url);
   };
 
+  const exportGradebookPdf = async () => {
+    if (!selectedOfferingId) return toast.error("Select a subject offering first.");
+    try {
+      const data = await fetchGradebookExport(selectedOfferingId);
+      const pdf = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
+      const pageWidth = pdf.internal.pageSize.getWidth();
+      let y = 42;
+      pdf.setFont("helvetica", "bold");
+      pdf.setFontSize(16);
+      pdf.text("PIAT Gradebook Report", pageWidth / 2, y, { align: "center" });
+      y += 22;
+      pdf.setFontSize(10);
+      pdf.setFont("helvetica", "normal");
+      pdf.text(
+        `${data.offering.subjectCode} - ${data.offering.subjectTitle} | ${data.offering.academicYear} | ${data.offering.semester}`,
+        36,
+        y,
+      );
+      y += 16;
+      pdf.text(
+        `Section: ${data.offering.sectionName || "-"} | Faculty: ${data.offering.facultyName || "-"}`,
+        36,
+        y,
+      );
+      y += 20;
+
+      const columns = [
+        { label: "Student ID", width: 82 },
+        { label: "Student Name", width: 170 },
+        { label: "Prelim", width: 64 },
+        { label: "Midterm", width: 64 },
+        { label: "Final", width: 64 },
+        { label: "Overall", width: 64 },
+        { label: "Remarks", width: 70 },
+      ];
+      const tableWidth = columns.reduce((sum, column) => sum + column.width, 0);
+      const startX = (pageWidth - tableWidth) / 2;
+
+      const drawHeader = () => {
+        let x = startX;
+        pdf.setFillColor(127, 29, 53);
+        pdf.setTextColor(255, 255, 255);
+        pdf.setFont("helvetica", "bold");
+        pdf.rect(startX, y - 12, tableWidth, 18, "F");
+        for (const column of columns) {
+          pdf.text(column.label, x + 3, y, { maxWidth: column.width - 6 });
+          x += column.width;
+        }
+        pdf.setTextColor(0, 0, 0);
+        y += 18;
+      };
+
+      drawHeader();
+      pdf.setFont("helvetica", "normal");
+      for (const row of data.rows) {
+        if (y > pdf.internal.pageSize.getHeight() - 46) {
+          pdf.addPage();
+          y = 42;
+          pdf.setFont("helvetica", "bold");
+          pdf.setFontSize(10);
+          pdf.text("PIAT Gradebook Report (continued)", 36, y);
+          y += 22;
+          drawHeader();
+          pdf.setFont("helvetica", "normal");
+        }
+        let x = startX;
+        const values = [
+          row.studentId,
+          row.name,
+          row.periodResults.prelim?.toFixed(2) ?? "Missing",
+          row.periodResults.midterm?.toFixed(2) ?? "Missing",
+          row.periodResults.final?.toFixed(2) ?? "Missing",
+          row.finalGrade?.toFixed(2) ?? "Missing",
+          row.remarks,
+        ];
+        values.forEach((value, index) => {
+          const column = columns[index];
+          pdf.text(String(value), x + 3, y, { maxWidth: column.width - 6 });
+          x += column.width;
+        });
+        y += 16;
+        pdf.setDrawColor(220);
+        pdf.line(startX, y - 10, startX + tableWidth, y - 10);
+      }
+      const pageCount = pdf.getNumberOfPages();
+      for (let page = 1; page <= pageCount; page += 1) {
+        pdf.setPage(page);
+        pdf.setFont("helvetica", "normal");
+        pdf.setFontSize(9);
+        pdf.text(
+          `Page ${page} of ${pageCount} | Generated ${new Date(data.generatedAt).toLocaleString()}`,
+          pageWidth - 36,
+          pdf.internal.pageSize.getHeight() - 24,
+          { align: "right" },
+        );
+      }
+      pdf.save(
+        `gradebook-${data.offering.subjectCode}-${data.offering.sectionName || "section"}.pdf`,
+      );
+      toast.success("Gradebook PDF exported.");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not export gradebook PDF.");
+    }
+  };
+
+  const exportGradebookExcel = async () => {
+    if (!selectedOfferingId) return toast.error("Select a subject offering first.");
+    try {
+      const [{ default: XLSX }, data] = await Promise.all([
+        import("xlsx"),
+        fetchGradebookExport(selectedOfferingId),
+      ]);
+      const componentColumns = [
+        ["prelim_activity", "Prelim Activities"],
+        ["prelim_quiz", "Prelim Quizzes"],
+        ["prelim_exam", "Prelim Exam"],
+        ["midterm_activity", "Midterm Activities"],
+        ["midterm_quiz", "Midterm Quizzes"],
+        ["midterm_exam", "Midterm Exam"],
+        ["final_activity", "Final Activities"],
+        ["final_quiz", "Final Quizzes"],
+        ["final_exam", "Final Exam"],
+      ] as const;
+      const componentValue = (
+        row: (typeof data.rows)[number],
+        key: (typeof componentColumns)[number][0],
+      ) => row.components[key]?.map((item) => item.grade).join("; ") ?? "";
+      const worksheetData = [
+        [
+          "Academic Year",
+          "Semester",
+          "Subject Code",
+          "Subject Description",
+          "Section",
+          "Faculty",
+          "Student ID",
+          "Student Name",
+          "Prelim",
+          "Midterm",
+          "Final",
+          "Overall Final Grade",
+          "Remarks",
+          "Finalized",
+          "Passing Threshold",
+          ...componentColumns.map(([, label]) => label),
+        ],
+        ...data.rows.map((row) => [
+          data.offering.academicYear,
+          data.offering.semester,
+          data.offering.subjectCode,
+          data.offering.subjectTitle,
+          data.offering.sectionName,
+          data.offering.facultyName || "",
+          row.studentId,
+          row.name,
+          row.periodResults.prelim ?? "",
+          row.periodResults.midterm ?? "",
+          row.periodResults.final ?? "",
+          row.finalGrade ?? "",
+          row.remarks,
+          row.finalized ? "Yes" : "No",
+          data.passingThreshold,
+          ...componentColumns.map(([key]) => componentValue(row, key)),
+        ]),
+      ];
+      const worksheet = XLSX.utils.aoa_to_sheet(worksheetData);
+      worksheet["!cols"] = worksheetData[0].map((_, columnIndex) =>
+        Math.max(
+          12,
+          ...worksheetData
+            .slice(0, 101)
+            .map((row) => (row[columnIndex] == null ? 0 : String(row[columnIndex]).length)),
+        ) <= 40
+          ? { wch: 16 }
+          : { wch: 40 },
+      );
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, worksheet, "Gradebook");
+      XLSX.writeFile(
+        workbook,
+        `gradebook-${data.offering.subjectCode}-${data.offering.sectionName || "section"}.xlsx`,
+      );
+      toast.success("Gradebook Excel exported.");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not export gradebook Excel.");
+    }
+  };
+
   const importCsv = async (file?: File) => {
     if (!file) return;
     try {
@@ -601,6 +791,14 @@ function FacultyGrades() {
                   <Button variant="outline" size="sm" onClick={exportCsv}>
                     <Download className="mr-2 h-4 w-4" />
                     Export CSV
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={() => void exportGradebookPdf()}>
+                    <Download className="mr-2 h-4 w-4" />
+                    PDF
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={() => void exportGradebookExcel()}>
+                    <Download className="mr-2 h-4 w-4" />
+                    Excel
                   </Button>
                   <Button
                     variant="outline"

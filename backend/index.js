@@ -2746,19 +2746,6 @@ app.put(
   },
 );
 
-app.get("/api/email-exists", async (req, res) => {
-  const email = String(req.query.email || "")
-    .trim()
-    .toLowerCase();
-  if (!email) return res.status(400).json({ error: "Email is required" });
-  const existing = await get(
-    db,
-    "SELECT studentId FROM students WHERE LOWER(email) = LOWER(?) LIMIT 1",
-    [email],
-  );
-  res.json({ exists: !!existing });
-});
-
 app.post("/api/students/me/registration", requireRole("student"), async (req, res) => {
   const body = req.body;
   if (!body || typeof body !== "object" || Array.isArray(body)) {
@@ -3497,6 +3484,147 @@ app.post("/api/grades", requireRole("admin", "faculty"), async (req, res) => {
   );
   res.status(201).json(entry);
 });
+
+app.get(
+  "/api/gradebook/:offeringId/export",
+  requireRole("admin", "registrar", "faculty"),
+  async (req, res) => {
+    const offering = await get(
+      db,
+      `SELECT o.id, o.schedule, o.room,
+              s.code AS subjectCode, s.title AS subjectTitle, s.units,
+              a.code AS academicYear, sem.name AS semester,
+              sec.name AS sectionName,
+              f.id AS facultyRecordId, f.userId AS facultyUserId,
+              u.firstName || ' ' || u.lastName AS facultyName
+       FROM subjectOfferings o
+       JOIN subjects s ON s.id = o.subjectId
+       JOIN academicYears a ON a.id = o.academicYearId
+       JOIN semesters sem ON sem.id = o.semesterId
+       JOIN sections sec ON sec.id = o.sectionId
+       LEFT JOIN faculty f ON f.id = o.facultyId
+       LEFT JOIN users u ON u.id = f.userId
+       WHERE o.id = ?`,
+      [req.params.offeringId],
+    );
+    if (!offering) return res.status(404).json({ error: "Subject offering not found" });
+    if (
+      req.userContext.role === "faculty" &&
+      !(await facultyOwnsOffering(offering.facultyRecordId, req.userContext.userId))
+    ) {
+      return res.status(403).json({ error: "Forbidden" });
+    }
+
+    const students = await all(
+      db,
+      `SELECT s.id, s.studentId, s.firstName, s.middleName, s.lastName, s.suffix
+       FROM enrollments e
+       JOIN students s ON s.id = e.studentId
+       WHERE e.subjectOfferingId = ? AND e.status = 'enrolled'
+       ORDER BY s.lastName, s.firstName, s.studentId`,
+      [req.params.offeringId],
+    );
+    const grades = await all(
+      db,
+      `SELECT id, studentId, grade, remarks, period, type, component, maxPoints, status
+       FROM grades
+       WHERE subjectOfferingId = ?`,
+      [req.params.offeringId],
+    );
+
+    const periodWeights = { prelim: 0.3, midterm: 0.3, final: 0.4 };
+    const categoryWeights = { activity: 0.3, quiz: 0.3, exam: 0.4 };
+    const average = (values) =>
+      values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
+    const periodGrade = (entries, period) => {
+      const explicit = entries.find((entry) => entry.period === period && entry.type === "overall");
+      if (explicit && explicit.status === "finalized") return Number(explicit.grade);
+      let weightedTotal = 0;
+      let includedWeight = 0;
+      for (const [type, weight] of Object.entries(categoryWeights)) {
+        const values = entries
+          .filter((entry) => entry.period === period && entry.type === type)
+          .filter((entry) => entry.status !== "draft")
+          .map((entry) => Number(entry.grade));
+        const componentAverage = average(values);
+        if (componentAverage !== null) {
+          weightedTotal += componentAverage * weight;
+          includedWeight += weight;
+        }
+      }
+      return includedWeight ? weightedTotal / includedWeight : null;
+    };
+
+    const rows = students.map((student) => {
+      const entries = grades.filter((grade) => grade.studentId === student.id);
+      const periodResults = {};
+      for (const period of ["prelim", "midterm", "final"]) {
+        const value = periodGrade(entries, period);
+        periodResults[period] = value === null ? null : Math.round(value * 100) / 100;
+      }
+      const periodValues = ["prelim", "midterm", "final"]
+        .map((period) => [periodResults[period], periodWeights[period]])
+        .filter(([value]) => value !== null);
+      const weight = periodValues.reduce((sum, [, part]) => sum + part, 0);
+      const computedFinal = weight
+        ? periodValues.reduce((sum, [value, part]) => sum + value * part, 0) / weight
+        : null;
+      const explicitFinal = entries.find(
+        (entry) =>
+          entry.period === "overall" && entry.type === "overall" && entry.status === "finalized",
+      );
+      const finalGrade =
+        explicitFinal?.grade != null
+          ? Number(explicitFinal.grade)
+          : computedFinal === null
+            ? null
+            : Math.round(computedFinal * 100) / 100;
+      const activeStatuses = entries.filter((entry) => entry.status !== "draft");
+      const remark =
+        activeStatuses.find((entry) => entry.remarks)?.remarks ||
+        (finalGrade === null
+          ? "Missing"
+          : finalGrade < 0 || finalGrade > 100
+            ? "Invalid"
+            : finalGrade >= 75
+              ? "Passed"
+              : "Failed");
+      const components = {};
+      for (const period of ["prelim", "midterm", "final"]) {
+        for (const type of ["activity", "quiz", "exam"]) {
+          const values = entries
+            .filter(
+              (entry) => entry.period === period && entry.type === type && entry.status !== "draft",
+            )
+            .map((entry) => ({
+              grade: Number(entry.grade),
+              maxPoints: Number(entry.maxPoints),
+              component: entry.component,
+            }));
+          components[`${period}_${type}`] = values;
+        }
+      }
+      return {
+        studentId: student.studentId,
+        name: [student.firstName, student.middleName, student.lastName, student.suffix]
+          .filter(Boolean)
+          .join(" "),
+        periodResults,
+        components,
+        finalGrade,
+        remarks: remark,
+        finalized: Boolean(explicitFinal) || entries.some((entry) => entry.status === "finalized"),
+      };
+    });
+
+    res.json({
+      offering,
+      generatedAt: Date.now(),
+      passingThreshold: 75,
+      rows,
+    });
+  },
+);
 
 app.delete("/api/grades", requireRole("admin", "faculty"), async (req, res) => {
   const { studentId, subjectOfferingId } = req.query;

@@ -56,17 +56,6 @@ export async function findApprovedByEmail(
   }
 }
 
-export async function emailExists(email: string): Promise<boolean> {
-  try {
-    const response = await fetch(`/api/email-exists?email=${encodeURIComponent(email)}`);
-    if (!response.ok) return false;
-    const data = await response.json();
-    return Boolean(data.exists);
-  } catch {
-    return false;
-  }
-}
-
 export async function submitRegistration(
   data: ExistingStudentRegistrationPayload | NewStudentRegistrationPayload,
 ): Promise<StudentRegistration> {

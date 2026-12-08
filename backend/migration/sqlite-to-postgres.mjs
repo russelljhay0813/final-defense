@@ -1208,9 +1208,26 @@ export async function migrateSqliteToPostgres({
       programTable &&
       source.tableNames.length === 29 &&
       programTable.columns.some((column) => column.name === "name");
+    const hasStep2RequestTables = [
+      "studentRequestTypes",
+      "studentRequests",
+      "studentRequestHistory",
+    ].every((tableName) => source.tableNames.includes(tableName));
+    const supportedStep2Layout =
+      source.tableNames.length === 32 &&
+      source.columnCount === 284 &&
+      hasDurationYears &&
+      hasStep2RequestTables;
+    const supportedStep2LegacyLayout =
+      source.tableNames.length === 32 &&
+      source.columnCount === 283 &&
+      hasDurationYears &&
+      hasStep2RequestTables;
     if (
-      source.tableNames.length !== 29 ||
+      (source.tableNames.length !== 29 && source.tableNames.length !== 32) ||
       (!supportedNewLayout &&
+        !supportedStep2Layout &&
+        !supportedStep2LegacyLayout &&
         !supportedLegacyLayout &&
         (supportedColumnCount === undefined || source.columnCount !== supportedColumnCount))
     ) {

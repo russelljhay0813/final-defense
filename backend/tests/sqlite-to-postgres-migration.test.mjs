@@ -182,8 +182,8 @@ test("defaults to preview, imports all rows only when explicitly executed, then 
       destination: database,
     });
     assert.equal(dryRun.status, "DRY_RUN");
-    assert.equal(dryRun.sourceTables, 29);
-    assert.equal(dryRun.sourceColumns, 261);
+    assert.equal(dryRun.sourceTables, 32);
+    assert.equal(dryRun.sourceColumns, 284);
     assert.equal(dryRun.sourceRows, verifiedSourceRows);
     assert.equal(dryRun.reconciled, false);
     await assertDatabaseEmpty(database);
@@ -195,7 +195,7 @@ test("defaults to preview, imports all rows only when explicitly executed, then 
     });
     assert.equal(imported.status, "IMPORTED");
     assert.equal(imported.reconciled, true);
-    assert.equal(imported.tables.length, 29);
+    assert.equal(imported.tables.length, 32);
     assert.equal(
       imported.tables.reduce((total, table) => total + table.insertedRows, 0),
       verifiedSourceRows,
@@ -212,6 +212,7 @@ test("defaults to preview, imports all rows only when explicitly executed, then 
       "programs",
       "settings",
       "studentCreationBatches",
+      "studentRequestTypes",
       "subjects",
       "users",
       "activityLogs",
@@ -224,9 +225,11 @@ test("defaults to preview, imports all rows only when explicitly executed, then 
       "faculty_evaluations",
       "sections",
       "studentRegistrationApplications",
+      "studentRequests",
       "evaluation_period_categories",
       "evaluation_period_questions",
       "evaluation_questionnaire_versions",
+      "studentRequestHistory",
       "subjectOfferings",
       "academicRecords",
       "attendance",
@@ -289,8 +292,8 @@ test("supports the explicit legacy schema without grades.maxPoints", async () =>
       destination: database,
     });
     assert.equal(dryRun.status, "DRY_RUN");
-    assert.equal(dryRun.sourceTables, 29);
-    assert.equal(dryRun.sourceColumns, 260);
+    assert.equal(dryRun.sourceTables, 32);
+    assert.equal(dryRun.sourceColumns, 283);
     assert.equal(dryRun.sourceRows, verifiedSourceRows);
     await assertDatabaseEmpty(database);
   } finally {

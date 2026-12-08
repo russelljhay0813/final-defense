@@ -252,6 +252,9 @@ after(async () => {
 });
 
 test("sensitive role and resource boundaries reject unauthorized access without mutation", async () => {
+  const emailEnumerationProbe = await request("GET", "/api/email-exists?email=admin@piat.edu.ph");
+  assert.equal(emailEnumerationProbe.status, 404);
+
   const registrar = await createAccount("registrar", "Registrar");
   const facultyA = await createAccount("faculty", "FacultyA");
   const facultyB = await createAccount("faculty", "FacultyB");

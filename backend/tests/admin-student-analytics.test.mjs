@@ -1031,9 +1031,7 @@ test("year-level analytics separate enrolled and approved students and match SQL
   assert.equal(afterAddingZeroProgram.data.attendance.denominator, attendanceDenominator);
   assert.equal(
     afterAddingZeroProgram.data.attendance.rate,
-    attendanceDenominator
-      ? ((expectedAttendance.present + expectedAttendance.late) / attendanceDenominator) * 100
-      : null,
+    attendanceDenominator ? (expectedAttendance.present / attendanceDenominator) * 100 : null,
   );
   assert.ok(
     afterAddingZeroProgram.data.performance.classAverage === null ||
@@ -1214,7 +1212,7 @@ test("year-level analytics separate enrolled and approved students and match SQL
 
   const presentAndLateAttendance = await attendanceForRange("2026-03-01", "2026-03-02");
   assert.equal(presentAndLateAttendance.data.attendance.denominator, 2);
-  assert.equal(presentAndLateAttendance.data.attendance.rate, 100);
+  assert.equal(presentAndLateAttendance.data.attendance.rate, 50);
 
   const attendanceWithAbsence = await attendanceForRange("2026-03-01", "2026-03-04");
   assert.equal(attendanceWithAbsence.data.attendance.present, 1);
@@ -1222,7 +1220,7 @@ test("year-level analytics separate enrolled and approved students and match SQL
   assert.equal(attendanceWithAbsence.data.attendance.absent, 1);
   assert.equal(attendanceWithAbsence.data.attendance.excused, 1);
   assert.equal(attendanceWithAbsence.data.attendance.denominator, 3);
-  assert.equal(attendanceWithAbsence.data.attendance.rate, (2 / 3) * 100);
+  assert.equal(attendanceWithAbsence.data.attendance.rate, (1 / 3) * 100);
 
   const excusedOnlyAttendance = await attendanceForRange("2026-03-04", "2026-03-04");
   assert.equal(excusedOnlyAttendance.data.attendance.excused, 1);

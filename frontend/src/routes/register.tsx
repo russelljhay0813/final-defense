@@ -14,7 +14,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { emailExists, submitRegistration } from "@/lib/registrations-store";
+import { submitRegistration } from "@/lib/registrations-store";
 import {
   fetchAcademicStructure,
   fetchPrograms,
@@ -271,15 +271,7 @@ function RegisterPage() {
           "parentGuardianContact",
         ]);
         if (isValid) {
-          const email = form.getValues("email");
-          if (
-            studentRecord?.email &&
-            studentRecord.email !== email &&
-            (await emailExists(email || ""))
-          ) {
-            form.setError("email", { message: "This email is already registered" });
-            isValid = false;
-          }
+          isValid = true;
         }
         break;
       case 3:
