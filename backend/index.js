@@ -1282,37 +1282,44 @@ app.delete("/api/subjects/:id", requireRole("admin"), async (req, res) => {
 // ---------------------------------------------------------------------
 // SUBJECT OFFERINGS
 // ---------------------------------------------------------------------
-app.get("/api/subject-offerings", async (req, res) => {
-  const { academicYear, semester, sectionId, facultyId, subjectId } = req.query;
-  let where = "1=1";
-  const params = [];
-  if (academicYear) {
-    where += " AND a.code = ?";
-    params.push(academicYear);
-  }
-  if (semester) {
-    where += " AND sem.name = ?";
-    params.push(semester);
-  }
-  if (sectionId) {
-    where += " AND o.sectionId = ?";
-    params.push(sectionId);
-  }
-  if (facultyId) {
-    const faculty = await get(db, "SELECT id FROM faculty WHERE id = ? OR userId = ?", [
-      facultyId,
-      facultyId,
-    ]);
-    where += " AND o.facultyId = ?";
-    params.push(faculty?.id || facultyId);
-  }
-  if (subjectId) {
-    where += " AND o.subjectId = ?";
-    params.push(subjectId);
-  }
-  const rows = await all(
-    db,
-    `SELECT
+app.get(
+  "/api/subject-offerings",
+  requireJwtRole("admin", "registrar", "faculty"),
+  async (req, res) => {
+    const { academicYear, semester, sectionId, facultyId, subjectId } = req.query;
+    let where = "1=1";
+    const params = [];
+    if (req.userContext.role === "faculty") {
+      where += " AND o.facultyId = (SELECT id FROM faculty WHERE id = ? OR userId = ?)";
+      params.push(req.userContext.userId, req.userContext.userId);
+    }
+    if (academicYear) {
+      where += " AND a.code = ?";
+      params.push(academicYear);
+    }
+    if (semester) {
+      where += " AND sem.name = ?";
+      params.push(semester);
+    }
+    if (sectionId) {
+      where += " AND o.sectionId = ?";
+      params.push(sectionId);
+    }
+    if (facultyId) {
+      const faculty = await get(db, "SELECT id FROM faculty WHERE id = ? OR userId = ?", [
+        facultyId,
+        facultyId,
+      ]);
+      where += " AND o.facultyId = ?";
+      params.push(faculty?.id || facultyId);
+    }
+    if (subjectId) {
+      where += " AND o.subjectId = ?";
+      params.push(subjectId);
+    }
+    const rows = await all(
+      db,
+      `SELECT
        o.*,
        s.code AS subjectCode, s.title AS subjectTitle, s.units,
        a.code AS academicYearCode, a.name AS academicYearName,
@@ -1330,15 +1337,19 @@ app.get("/api/subject-offerings", async (req, res) => {
      LEFT JOIN users u ON u.id = f.userId
      WHERE ${where}
      ORDER BY a.code DESC, sem.sequence, sec.name, s.code`,
-    params,
-  );
-  res.json(paginateResults(rows, req.query.page, req.query.limit));
-});
+      params,
+    );
+    res.json(paginateResults(rows, req.query.page, req.query.limit));
+  },
+);
 
-app.get("/api/subject-offerings/:id", async (req, res) => {
-  const row = await get(
-    db,
-    `SELECT
+app.get(
+  "/api/subject-offerings/:id",
+  requireJwtRole("admin", "registrar", "faculty"),
+  async (req, res) => {
+    const row = await get(
+      db,
+      `SELECT
        o.*,
        s.code AS subjectCode, s.title AS subjectTitle, s.units,
        a.code AS academicYearCode, a.name AS academicYearName,
@@ -1355,11 +1366,18 @@ app.get("/api/subject-offerings/:id", async (req, res) => {
      LEFT JOIN faculty f ON f.id = o.facultyId
      LEFT JOIN users u ON u.id = f.userId
      WHERE o.id = ?`,
-    [req.params.id],
-  );
-  if (!row) return res.status(404).json({ error: "Offering not found" });
-  res.json(row);
-});
+      [req.params.id],
+    );
+    if (!row) return res.status(404).json({ error: "Offering not found" });
+    if (
+      req.userContext.role === "faculty" &&
+      !(await facultyOwnsOffering(row.facultyId, req.userContext.userId))
+    ) {
+      return res.status(403).json({ error: "Forbidden" });
+    }
+    res.json(row);
+  },
+);
 
 app.get("/api/faculty/offerings", requireJwtRole("faculty"), async (req, res) => {
   const academicYear = req.query.academicYear ? String(req.query.academicYear) : null;
@@ -3491,10 +3509,11 @@ app.get(
   async (req, res) => {
     const offering = await get(
       db,
-      `SELECT o.id, o.schedule, o.room,
+      `SELECT o.id, o.academicYearId, o.semesterId, o.schedule, o.room,
               s.code AS subjectCode, s.title AS subjectTitle, s.units,
               a.code AS academicYear, sem.name AS semester,
-              sec.name AS sectionName,
+             sec.name AS sectionName, sec.yearLevel,
+             p.name AS programName,
               f.id AS facultyRecordId, f.userId AS facultyUserId,
               u.firstName || ' ' || u.lastName AS facultyName
        FROM subjectOfferings o
@@ -3502,6 +3521,7 @@ app.get(
        JOIN academicYears a ON a.id = o.academicYearId
        JOIN semesters sem ON sem.id = o.semesterId
        JOIN sections sec ON sec.id = o.sectionId
+       LEFT JOIN programs p ON p.id = sec.programId
        LEFT JOIN faculty f ON f.id = o.facultyId
        LEFT JOIN users u ON u.id = f.userId
        WHERE o.id = ?`,
@@ -3515,12 +3535,18 @@ app.get(
       return res.status(403).json({ error: "Forbidden" });
     }
 
+    const currentContext = await getCurrentAcademicContext();
+    const isHistorical =
+      !currentContext ||
+      offering.academicYearId !== currentContext.academicYear.id ||
+      offering.semesterId !== currentContext.semester.id;
+    const enrollmentStatuses = isHistorical ? "('enrolled', 'completed')" : "('enrolled')";
     const students = await all(
       db,
-      `SELECT s.id, s.studentId, s.firstName, s.middleName, s.lastName, s.suffix
+      `      SELECT s.id, s.studentId, s.firstName, s.middleName, s.lastName, s.suffix
        FROM enrollments e
        JOIN students s ON s.id = e.studentId
-       WHERE e.subjectOfferingId = ? AND e.status = 'enrolled'
+      WHERE e.subjectOfferingId = ? AND e.status IN ${enrollmentStatuses}
        ORDER BY s.lastName, s.firstName, s.studentId`,
       [req.params.offeringId],
     );
@@ -3609,6 +3635,8 @@ app.get(
         name: [student.firstName, student.middleName, student.lastName, student.suffix]
           .filter(Boolean)
           .join(" "),
+        programName: offering.programName,
+        yearLevel: offering.yearLevel,
         periodResults,
         components,
         finalGrade,
@@ -3941,21 +3969,36 @@ app.get("/api/faculty/subjects", requireJwtRole("admin", "faculty"), async (req,
 
 app.get(
   "/api/faculty/subjects/:subjectId/students",
-  requireJwtRole("admin", "faculty"),
+  requireJwtRole("admin", "faculty", "registrar"),
   async (req, res) => {
-    const offering = await get(db, "SELECT id, facultyId FROM subjectOfferings WHERE id = ?", [
-      req.params.subjectId,
-    ]);
+    const offering = await get(
+      db,
+      `SELECT o.id, o.facultyId, o.academicYearId, o.semesterId
+       FROM subjectOfferings o
+       WHERE o.id = ?`,
+      [req.params.subjectId],
+    );
     if (!offering) return res.status(404).json({ error: "Offering not found" });
-    if (!(await facultyOwnsOffering(offering.facultyId, req.userContext.userId))) {
+    if (
+      req.userContext.role === "faculty" &&
+      !(await facultyOwnsOffering(offering.facultyId, req.userContext.userId))
+    ) {
       return res.status(403).json({ error: "Forbidden" });
     }
+    const currentContext = await getCurrentAcademicContext();
+    const isHistorical =
+      !currentContext ||
+      offering.academicYearId !== currentContext.academicYear.id ||
+      offering.semesterId !== currentContext.semester.id;
+    const includeCompleted =
+      isHistorical && String(req.query.includeCompleted || "").toLowerCase() === "true";
+    const enrollmentStatuses = includeCompleted ? "('enrolled', 'completed')" : "('enrolled')";
     const rows = await all(
       db,
       `SELECT s.id, s.studentId, s.firstName, s.lastName
        FROM enrollments e
        JOIN students s ON s.id = e.studentId
-       WHERE e.subjectOfferingId = ? AND e.status = 'enrolled'
+       WHERE e.subjectOfferingId = ? AND e.status IN ${enrollmentStatuses}
        ORDER BY s.lastName, s.firstName`,
       [req.params.subjectId],
     );

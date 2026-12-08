@@ -35,6 +35,7 @@ import { Route as DashboardFacultyPerformanceRouteImport } from './routes/dashbo
 import { Route as DashboardFacultyProfileRouteImport } from './routes/dashboard/faculty.profile'
 import { Route as DashboardFacultySubjectDetailsRouteImport } from './routes/dashboard/faculty.subject-details'
 import { Route as DashboardFacultySubjectsRouteImport } from './routes/dashboard/faculty.subjects'
+import { Route as DashboardFacultyTeachingHistoryRouteImport } from './routes/dashboard/faculty.teaching-history'
 import { Route as DashboardRegistrarIndexRouteImport } from './routes/dashboard/registrar.index'
 import { Route as DashboardRegistrarAnalyticsRouteImport } from './routes/dashboard/registrar.analytics'
 import { Route as DashboardRegistrarAnnouncementsRouteImport } from './routes/dashboard/registrar.announcements'
@@ -198,6 +199,12 @@ const DashboardFacultySubjectsRoute =
   DashboardFacultySubjectsRouteImport.update({
     id: '/subjects',
     path: '/subjects',
+    getParentRoute: () => DashboardFacultyRoute,
+  } as any)
+const DashboardFacultyTeachingHistoryRoute =
+  DashboardFacultyTeachingHistoryRouteImport.update({
+    id: '/teaching-history',
+    path: '/teaching-history',
     getParentRoute: () => DashboardFacultyRoute,
   } as any)
 const DashboardRegistrarIndexRoute = DashboardRegistrarIndexRouteImport.update({
@@ -376,6 +383,7 @@ export interface FileRoutesByFullPath {
   '/dashboard/faculty/profile': typeof DashboardFacultyProfileRoute
   '/dashboard/faculty/subject-details': typeof DashboardFacultySubjectDetailsRoute
   '/dashboard/faculty/subjects': typeof DashboardFacultySubjectsRoute
+  '/dashboard/faculty/teaching-history': typeof DashboardFacultyTeachingHistoryRoute
   '/dashboard/registrar/analytics': typeof DashboardRegistrarAnalyticsRoute
   '/dashboard/registrar/announcements': typeof DashboardRegistrarAnnouncementsRoute
   '/dashboard/registrar/cor': typeof DashboardRegistrarCorRoute
@@ -426,6 +434,7 @@ export interface FileRoutesByTo {
   '/dashboard/faculty/profile': typeof DashboardFacultyProfileRoute
   '/dashboard/faculty/subject-details': typeof DashboardFacultySubjectDetailsRoute
   '/dashboard/faculty/subjects': typeof DashboardFacultySubjectsRoute
+  '/dashboard/faculty/teaching-history': typeof DashboardFacultyTeachingHistoryRoute
   '/dashboard/registrar/analytics': typeof DashboardRegistrarAnalyticsRoute
   '/dashboard/registrar/announcements': typeof DashboardRegistrarAnnouncementsRoute
   '/dashboard/registrar/cor': typeof DashboardRegistrarCorRoute
@@ -481,6 +490,7 @@ export interface FileRoutesById {
   '/dashboard/faculty/profile': typeof DashboardFacultyProfileRoute
   '/dashboard/faculty/subject-details': typeof DashboardFacultySubjectDetailsRoute
   '/dashboard/faculty/subjects': typeof DashboardFacultySubjectsRoute
+  '/dashboard/faculty/teaching-history': typeof DashboardFacultyTeachingHistoryRoute
   '/dashboard/registrar/analytics': typeof DashboardRegistrarAnalyticsRoute
   '/dashboard/registrar/announcements': typeof DashboardRegistrarAnnouncementsRoute
   '/dashboard/registrar/cor': typeof DashboardRegistrarCorRoute
@@ -537,6 +547,7 @@ export interface FileRouteTypes {
     | '/dashboard/faculty/profile'
     | '/dashboard/faculty/subject-details'
     | '/dashboard/faculty/subjects'
+    | '/dashboard/faculty/teaching-history'
     | '/dashboard/registrar/analytics'
     | '/dashboard/registrar/announcements'
     | '/dashboard/registrar/cor'
@@ -587,6 +598,7 @@ export interface FileRouteTypes {
     | '/dashboard/faculty/profile'
     | '/dashboard/faculty/subject-details'
     | '/dashboard/faculty/subjects'
+    | '/dashboard/faculty/teaching-history'
     | '/dashboard/registrar/analytics'
     | '/dashboard/registrar/announcements'
     | '/dashboard/registrar/cor'
@@ -641,6 +653,7 @@ export interface FileRouteTypes {
     | '/dashboard/faculty/profile'
     | '/dashboard/faculty/subject-details'
     | '/dashboard/faculty/subjects'
+    | '/dashboard/faculty/teaching-history'
     | '/dashboard/registrar/analytics'
     | '/dashboard/registrar/announcements'
     | '/dashboard/registrar/cor'
@@ -862,6 +875,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DashboardFacultySubjectsRouteImport
       parentRoute: typeof DashboardFacultyRoute
     }
+    '/dashboard/faculty/teaching-history': {
+      id: '/dashboard/faculty/teaching-history'
+      path: '/teaching-history'
+      fullPath: '/dashboard/faculty/teaching-history'
+      preLoaderRoute: typeof DashboardFacultyTeachingHistoryRouteImport
+      parentRoute: typeof DashboardFacultyRoute
+    }
     '/dashboard/registrar/': {
       id: '/dashboard/registrar/'
       path: '/'
@@ -1081,6 +1101,7 @@ interface DashboardFacultyRouteChildren {
   DashboardFacultyProfileRoute: typeof DashboardFacultyProfileRoute
   DashboardFacultySubjectDetailsRoute: typeof DashboardFacultySubjectDetailsRoute
   DashboardFacultySubjectsRoute: typeof DashboardFacultySubjectsRoute
+  DashboardFacultyTeachingHistoryRoute: typeof DashboardFacultyTeachingHistoryRoute
   DashboardFacultyIndexRoute: typeof DashboardFacultyIndexRoute
 }
 
@@ -1094,6 +1115,7 @@ const DashboardFacultyRouteChildren: DashboardFacultyRouteChildren = {
   DashboardFacultyProfileRoute: DashboardFacultyProfileRoute,
   DashboardFacultySubjectDetailsRoute: DashboardFacultySubjectDetailsRoute,
   DashboardFacultySubjectsRoute: DashboardFacultySubjectsRoute,
+  DashboardFacultyTeachingHistoryRoute: DashboardFacultyTeachingHistoryRoute,
   DashboardFacultyIndexRoute: DashboardFacultyIndexRoute,
 }
 

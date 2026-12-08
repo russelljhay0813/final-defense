@@ -18,7 +18,8 @@
     "seed:test": "cd backend && npm run seed:test",
     "seed:test:reset": "cd backend && npm run seed:test:reset",
     "audit:test": "cd backend && npm run audit:test",
-    "seed:step1-demo": "cd backend && npm run seed:step1-demo"
+    "seed:step1-demo": "cd backend && npm run seed:step1-demo",
+    "seed:faculty-history": "cd backend && npm run seed:faculty-history"
   },
   "dependencies": {
     "@cloudflare/vite-plugin": "^1.25.5",
@@ -57,6 +58,7 @@
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
     "date-fns": "^4.1.0",
+    "docx": "^9.16.2",
     "embla-carousel-react": "^8.6.0",
     "expo": "^57.0.24",
     "framer-motion": "^12.38.0",

@@ -10,6 +10,7 @@ import {
   LogOut,
   FileText,
   Calendar,
+  History,
   Shield,
   UserCheck,
   Brain,
@@ -63,6 +64,7 @@ const roleNavItems: Record<UserRole, NavItem[]> = {
   faculty: [
     { title: "Dashboard", url: "/dashboard/faculty", icon: LayoutDashboard },
     { title: "My Subjects", url: "/dashboard/faculty/subjects", icon: BookOpen },
+    { title: "Teaching History", url: "/dashboard/faculty/teaching-history", icon: History },
     { title: "Class List", url: "/dashboard/faculty/classes", icon: Users },
     { title: "Attendance", url: "/dashboard/faculty/attendance", icon: UserCheck },
     { title: "Gradebook", url: "/dashboard/faculty/grades", icon: ClipboardList },

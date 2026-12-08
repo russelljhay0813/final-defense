@@ -1,16 +1,26 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { motion } from "framer-motion";
-import { BookOpen, Users, Calendar, MapPin, GraduationCap, ArrowLeft, Search } from "lucide-react";
+import {
+  BookOpen,
+  Users,
+  Calendar,
+  MapPin,
+  GraduationCap,
+  ArrowLeft,
+  Search,
+  Download,
+} from "lucide-react";
 import { useEffect, useState, useCallback, useMemo } from "react";
+import { jsPDF } from "jspdf";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
 import {
   fetchFacultyOfferingStudents,
-  fetchFacultyOfferings,
-  getStoredFacultyTermFilters,
-  fetchGrades,
+  fetchSubjectOffering,
   fetchAttendanceRecords,
+  fetchGradebookExport,
   type FacultyRosterStudent,
   type SubjectOffering,
-  type GradeEntry,
+  type GradebookExportData,
 } from "@/lib/api";
 
 export const Route = createFileRoute("/dashboard/faculty/subject-details")({
@@ -25,19 +35,17 @@ function SubjectDetailsPage() {
   const [offering, setOffering] = useState<SubjectOffering | null>(null);
   const [enrolledStudents, setEnrolledStudents] = useState<FacultyRosterStudent[]>([]);
   const [loading, setLoading] = useState(true);
-  const [grades, setGrades] = useState<GradeEntry[]>([]);
   const [attendanceStatus, setAttendanceStatus] = useState<Record<string, string>>({});
   const [searchQuery, setSearchQuery] = useState("");
+  const [gradebookData, setGradebookData] = useState<GradebookExportData | null>(null);
 
   const loadOffering = useCallback(async () => {
     try {
-      const allOfferings = await fetchFacultyOfferings(getStoredFacultyTermFilters());
-      const found = allOfferings.find((o) => o.id === offeringId);
-      if (found) {
-        setOffering(found);
-      } else {
+      if (!offeringId) {
         setOffering(null);
+        return;
       }
+      setOffering(await fetchSubjectOffering(offeringId));
     } catch {
       setOffering(null);
     }
@@ -51,7 +59,7 @@ function SubjectDetailsPage() {
     const loadEnrolledStudents = async () => {
       if (!offering) return;
       try {
-        const offeringStudents = await fetchFacultyOfferingStudents(offering.id);
+        const offeringStudents = await fetchFacultyOfferingStudents(offering.id, true);
         setEnrolledStudents(offeringStudents);
 
         const statusMap: Record<string, string> = {};
@@ -83,19 +91,16 @@ function SubjectDetailsPage() {
     const loadGrades = async () => {
       if (!offering) return;
       try {
-        const allGrades = await fetchGrades({ offeringId: offering.id });
-        setGrades(allGrades);
+        setGradebookData(await fetchGradebookExport(offering.id));
       } catch {
-        setGrades([]);
+        setGradebookData(null);
       }
     };
     loadGrades();
   }, [offering]);
 
-  const getStudentGrade = (studentId: string) => {
-    const studentGrade = grades.find((g) => g.studentId === studentId && g.type === "overall");
-    return studentGrade ? studentGrade.grade.toFixed(2) : "—";
-  };
+  const getGradebookRow = (studentIdHuman: string) =>
+    gradebookData?.rows.find((row) => row.studentId === studentIdHuman);
 
   const filteredStudents = useMemo(() => {
     if (!searchQuery.trim()) return enrolledStudents;
@@ -106,6 +111,253 @@ function SubjectDetailsPage() {
         s.studentId?.toLowerCase().includes(searchQuery.toLowerCase()),
     );
   }, [enrolledStudents, searchQuery]);
+
+  const exportPdf = () => {
+    if (!gradebookData) return toast.error("No gradebook data is available.");
+    const data = gradebookData;
+    const pdf = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
+    const pageWidth = pdf.internal.pageSize.getWidth();
+    let y = 42;
+    pdf.setFillColor(128, 0, 0);
+    pdf.rect(0, 0, pageWidth, 54, "F");
+    pdf.setTextColor(255, 255, 255);
+    pdf.setFont("helvetica", "bold");
+    pdf.setFontSize(16);
+    pdf.text("PIAT Historical Gradebook Report", pageWidth / 2, 34, { align: "center" });
+    pdf.setTextColor(0, 0, 0);
+    y = 74;
+    pdf.setFontSize(10);
+    pdf.text(`${data.offering.subjectCode} - ${data.offering.subjectTitle}`, 36, y);
+    y += 16;
+    pdf.text(
+      `${data.offering.academicYear} | ${data.offering.semester} | ${data.offering.programName || "-"} | ${data.offering.sectionName || "-"}`,
+      36,
+      y,
+    );
+    y += 16;
+    pdf.text(`Faculty: ${data.offering.facultyName || "-"}`, 36, y);
+    y += 24;
+
+    const columns = [
+      ["Student ID", 75],
+      ["Student Name", 160],
+      ["Prelim", 55],
+      ["Midterm", 55],
+      ["Final", 55],
+      ["Overall", 55],
+      ["Remarks", 65],
+      ["Status", 65],
+    ] as const;
+    const tableWidth = columns.reduce((sum, [, width]) => sum + width, 0);
+    const startX = (pageWidth - tableWidth) / 2;
+    const drawHeader = () => {
+      let x = startX;
+      pdf.setFillColor(128, 0, 0);
+      pdf.setTextColor(255, 255, 255);
+      pdf.setFont("helvetica", "bold");
+      pdf.rect(startX, y - 12, tableWidth, 18, "F");
+      columns.forEach(([label, width]) => {
+        pdf.text(label, x + 3, y, { maxWidth: width - 6 });
+        x += width;
+      });
+      pdf.setTextColor(0, 0, 0);
+      y += 18;
+    };
+    drawHeader();
+    pdf.setFont("helvetica", "normal");
+    data.rows.forEach((row) => {
+      if (y > pdf.internal.pageSize.getHeight() - 46) {
+        pdf.addPage();
+        y = 42;
+        drawHeader();
+      }
+      let x = startX;
+      [
+        row.studentId,
+        row.name,
+        row.periodResults.prelim?.toFixed(2) ?? "Missing",
+        row.periodResults.midterm?.toFixed(2) ?? "Missing",
+        row.periodResults.final?.toFixed(2) ?? "Missing",
+        row.finalGrade?.toFixed(2) ?? "Missing",
+        row.remarks,
+        row.finalized ? "Finalized" : "Incomplete",
+      ].forEach((value, index) => {
+        const [, width] = columns[index];
+        pdf.text(String(value), x + 3, y, { maxWidth: width - 6 });
+        x += width;
+      });
+      y += 16;
+    });
+    const pageCount = pdf.getNumberOfPages();
+    for (let page = 1; page <= pageCount; page++) {
+      pdf.setPage(page);
+      pdf.setFontSize(9);
+      pdf.text(
+        `Page ${page} of ${pageCount} | Generated ${new Date(data.generatedAt).toLocaleString()}`,
+        pageWidth - 36,
+        pdf.internal.pageSize.getHeight() - 24,
+        { align: "right" },
+      );
+    }
+    pdf.save(
+      `historical-gradebook-${data.offering.subjectCode}-${data.offering.sectionName || "section"}.pdf`,
+    );
+    toast.success("Historical gradebook PDF exported.");
+  };
+
+  const exportExcel = async () => {
+    if (!gradebookData) return toast.error("No gradebook data is available.");
+    const [{ default: XLSX }, data] = await Promise.all([
+      import("xlsx"),
+      Promise.resolve(gradebookData),
+    ]);
+    const worksheetData = [
+      ["Faculty", data.offering.facultyName || ""],
+      ["Subject Code", data.offering.subjectCode],
+      ["Subject Name", data.offering.subjectTitle],
+      ["Program", data.offering.programName || ""],
+      ["Section", data.offering.sectionName || ""],
+      ["Academic Year", data.offering.academicYear],
+      ["Semester", data.offering.semester],
+      [],
+      [
+        "Student ID",
+        "Student Name",
+        "Program",
+        "Year Level",
+        "Prelim",
+        "Midterm",
+        "Final",
+        "Overall",
+        "Remarks",
+        "Status",
+        "Passing Threshold",
+      ],
+      ...data.rows.map((row) => [
+        row.studentId,
+        row.name,
+        row.programName || data.offering.programName || "",
+        row.yearLevel || data.offering.yearLevel || "",
+        row.periodResults.prelim ?? null,
+        row.periodResults.midterm ?? null,
+        row.periodResults.final ?? null,
+        row.finalGrade ?? null,
+        row.remarks,
+        row.finalized ? "Finalized" : "Incomplete",
+        data.passingThreshold,
+      ]),
+    ];
+    const worksheet = XLSX.utils.aoa_to_sheet(worksheetData);
+    worksheet["!autofilter"] = { ref: "A9:K9" };
+    worksheet["!cols"] = [
+      { wch: 14 },
+      { wch: 24 },
+      { wch: 28 },
+      { wch: 12 },
+      { wch: 10 },
+      { wch: 10 },
+      { wch: 10 },
+      { wch: 10 },
+      { wch: 14 },
+      { wch: 14 },
+      { wch: 18 },
+    ];
+    (worksheet as unknown as { "!freeze": { xSplit: number; ySplit: number } })["!freeze"] = {
+      xSplit: 0,
+      ySplit: 9,
+    };
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, "Historical Gradebook");
+    XLSX.writeFile(
+      workbook,
+      `historical-gradebook-${data.offering.subjectCode}-${data.offering.sectionName || "section"}.xlsx`,
+    );
+    toast.success("Historical gradebook Excel exported.");
+  };
+
+  const exportDocx = async () => {
+    if (!gradebookData) return toast.error("No gradebook data is available.");
+    const data = gradebookData;
+    const { Document, Packer, Paragraph, Table, TableCell, TableRow, TextRun, WidthType } =
+      await import("docx");
+    const header = new TableRow({
+      children: [
+        "Student ID",
+        "Student Name",
+        "Prelim",
+        "Midterm",
+        "Final",
+        "Overall",
+        "Remarks",
+        "Status",
+      ].map(
+        (label) =>
+          new TableCell({
+            children: [
+              new Paragraph({
+                children: [new TextRun({ text: label, bold: true, color: "FFFFFF" })],
+              }),
+            ],
+            shading: { fill: "800000" },
+          }),
+      ),
+    });
+    const table = new Table({
+      width: { size: 100, type: WidthType.PERCENTAGE },
+      rows: [
+        header,
+        ...data.rows.map(
+          (row) =>
+            new TableRow({
+              children: [
+                row.studentId,
+                row.name,
+                row.periodResults.prelim?.toFixed(2) ?? "Missing",
+                row.periodResults.midterm?.toFixed(2) ?? "Missing",
+                row.periodResults.final?.toFixed(2) ?? "Missing",
+                row.finalGrade?.toFixed(2) ?? "Missing",
+                row.remarks,
+                row.finalized ? "Finalized" : "Incomplete",
+              ].map((value) => new TableCell({ children: [new Paragraph(String(value))] })),
+            }),
+        ),
+      ],
+    });
+    const document = new Document({
+      sections: [
+        {
+          properties: {},
+          children: [
+            new Paragraph({
+              children: [
+                new TextRun({
+                  text: "PIAT Historical Gradebook Report",
+                  bold: true,
+                  size: 32,
+                  color: "800000",
+                }),
+              ],
+            }),
+            new Paragraph(`Faculty: ${data.offering.facultyName || "-"}`),
+            new Paragraph(`${data.offering.subjectCode} - ${data.offering.subjectTitle}`),
+            new Paragraph(
+              `${data.offering.academicYear} | ${data.offering.semester} | ${data.offering.programName || "-"} | ${data.offering.sectionName || "-"}`,
+            ),
+            new Paragraph(`Generated: ${new Date(data.generatedAt).toLocaleString()}`),
+            table,
+          ],
+        },
+      ],
+    });
+    const blob = await Packer.toBlob(document);
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `historical-gradebook-${data.offering.subjectCode}-${data.offering.sectionName || "section"}.docx`;
+    link.click();
+    URL.revokeObjectURL(url);
+    toast.success("Historical gradebook Word document exported.");
+  };
 
   if (!offering) {
     return (
@@ -135,10 +387,38 @@ function SubjectDetailsPage() {
         </div>
       </div>
 
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/60 p-3">
+        <div>
+          <p className="text-xs font-semibold text-amber-900">Historical gradebook</p>
+          <p className="text-xs text-muted-foreground">
+            {offering.academicYearCode} / {offering.semesterName} - read-only
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" size="sm" onClick={exportPdf}>
+            <Download className="mr-2 h-4 w-4" />
+            PDF
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => void exportDocx()}>
+            <Download className="mr-2 h-4 w-4" />
+            Word
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => void exportExcel()}>
+            <Download className="mr-2 h-4 w-4" />
+            Excel
+          </Button>
+        </div>
+      </div>
+
       <div className="rounded-xl border bg-card p-5 shadow-sm">
-        <h2 className="font-heading text-sm font-semibold text-card-foreground mb-4">
-          Subject Information
-        </h2>
+        <div className="mb-4 flex items-center justify-between">
+          <h2 className="font-heading text-sm font-semibold text-card-foreground">
+            Subject Information
+          </h2>
+          <span className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800">
+            Read-only academic record
+          </span>
+        </div>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 text-sm">
           <div>
             <span className="text-xs text-muted-foreground">Subject Code</span>
@@ -208,26 +488,46 @@ function SubjectDetailsPage() {
                   <th className="pb-2 pr-4">Student ID</th>
                   <th className="pb-2 pr-4">Student Name</th>
                   <th className="pb-2 pr-4">Attendance Status</th>
-                  <th className="pb-2">Current Grade</th>
+                  <th className="pb-2 pr-4">Prelim</th>
+                  <th className="pb-2 pr-4">Midterm</th>
+                  <th className="pb-2 pr-4">Final</th>
+                  <th className="pb-2 pr-4">Overall</th>
+                  <th className="pb-2">Remarks</th>
                 </tr>
               </thead>
               <tbody>
-                {filteredStudents.map((student) => (
-                  <tr key={student.id} className="border-b border-border/50">
-                    <td className="py-2 pr-4 font-mono text-xs text-muted-foreground">
-                      {student.studentId || student.id}
-                    </td>
-                    <td className="py-2 pr-4 text-foreground">
-                      {student.firstName} {student.lastName}
-                    </td>
-                    <td className="py-2 pr-4 text-muted-foreground">
-                      {attendanceStatus[student.id] || "Not Recorded"}
-                    </td>
-                    <td className="py-2 pr-4 font-medium text-foreground">
-                      {getStudentGrade(student.id)}
-                    </td>
-                  </tr>
-                ))}
+                {filteredStudents.map((student) => {
+                  const gradeRow = getGradebookRow(student.studentId);
+                  return (
+                    <tr key={student.id} className="border-b border-border/50">
+                      <td className="py-2 pr-4 font-mono text-xs text-muted-foreground">
+                        {student.studentId || student.id}
+                      </td>
+                      <td className="py-2 pr-4 text-foreground">
+                        {student.firstName} {student.lastName}
+                      </td>
+                      <td className="py-2 pr-4 text-muted-foreground">
+                        {attendanceStatus[student.id] || "Not Recorded"}
+                      </td>
+                      <td className="py-2 pr-4 font-medium text-foreground">
+                        {gradeRow?.periodResults.prelim?.toFixed(2) ?? "Missing"}
+                      </td>
+                      <td className="py-2 pr-4 font-medium text-foreground">
+                        {gradeRow?.periodResults.midterm?.toFixed(2) ?? "Missing"}
+                      </td>
+                      <td className="py-2 pr-4 font-medium text-foreground">
+                        {gradeRow?.periodResults.final?.toFixed(2) ?? "Missing"}
+                      </td>
+                      <td className="py-2 pr-4 font-medium text-foreground">
+                        {gradeRow?.finalGrade?.toFixed(2) ?? "Missing"}
+                      </td>
+                      <td className="py-2">
+                        {gradeRow?.remarks ?? "Missing"}
+                        {gradeRow && !gradeRow.finalized ? " · Incomplete" : ""}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

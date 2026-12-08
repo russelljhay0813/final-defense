@@ -146,6 +146,10 @@ export async function fetchFacultyOfferings(filters?: {
   return request<SubjectOffering[]>(`/api/faculty/offerings${query}`);
 }
 
+export async function fetchSubjectOffering(offeringId: string): Promise<SubjectOffering> {
+  return request<SubjectOffering>(`/api/subject-offerings/${encodeURIComponent(offeringId)}`);
+}
+
 export function getStoredFacultyTermFilters(): {
   academicYear?: string;
   semester?: string;
@@ -166,9 +170,11 @@ export interface FacultyRosterStudent {
 
 export async function fetchFacultyOfferingStudents(
   offeringId: string,
+  includeCompleted = false,
 ): Promise<FacultyRosterStudent[]> {
+  const params = includeCompleted ? "?includeCompleted=true" : "";
   return request<FacultyRosterStudent[]>(
-    `/api/faculty/subjects/${encodeURIComponent(offeringId)}/students`,
+    `/api/faculty/subjects/${encodeURIComponent(offeringId)}/students${params}`,
   );
 }
 
@@ -816,6 +822,8 @@ export interface GradebookExportData {
     academicYear: string;
     semester: string;
     sectionName: string;
+    programName?: string | null;
+    yearLevel?: string | null;
     facultyName?: string | null;
   };
   generatedAt: number;
@@ -823,6 +831,8 @@ export interface GradebookExportData {
   rows: Array<{
     studentId: string;
     name: string;
+    programName?: string | null;
+    yearLevel?: string | null;
     periodResults: Record<string, number | null>;
     components: Record<string, Array<{ grade: number; maxPoints: number; component: string }>>;
     finalGrade: number | null;
