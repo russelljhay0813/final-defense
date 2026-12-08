@@ -17,7 +17,9 @@ export function resolveProgramIdForStudent(programName, programs = []) {
 }
 
 export function getSemesterSequence(semester) {
-  const normalized = String(semester || "").trim().toLowerCase();
+  const normalized = String(semester || "")
+    .trim()
+    .toLowerCase();
   if (normalized === "1st semester" || normalized === "first semester") return 1;
   if (normalized === "2nd semester" || normalized === "second semester") return 2;
   if (normalized === "summer" || normalized === "summer term") return 3;
@@ -36,14 +38,20 @@ export function getSemesterSequence(semester) {
  * @returns {Object} The inferred next target:
  *   { academicYear, yearLevel, semester }
  */
-export function inferReenrollmentTarget(context, currentYear = new Date().getFullYear()) {
+export function inferReenrollmentTarget(
+  context,
+  currentYear = new Date().getFullYear(),
+  programName = null,
+) {
   const currentAcademicYear = String(
     context?.academicYear || `${currentYear}-${currentYear + 1}`,
   ).trim();
   const currentYearLevel = String(context?.yearLevel || "").trim();
   const currentSemesterSequence = getSemesterSequence(context?.semester);
 
-  const yearLevels = ["1st Year", "2nd Year", "3rd Year", "4th Year"];
+  const yearLevels = /\bdiploma\b/i.test(String(programName || ""))
+    ? ["1st Year", "2nd Year", "3rd Year"]
+    : ["1st Year", "2nd Year", "3rd Year", "4th Year"];
 
   if (currentSemesterSequence === 1) {
     return {

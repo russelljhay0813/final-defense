@@ -229,10 +229,10 @@ test("final PostgreSQL DDL creates the audited schema and corrected index", asyn
         WHERE schemaname = 'public' AND indexname LIKE 'idx_%') AS named_indexes`,
   );
   assert.deepEqual(counts, {
-    tables: 29,
-    columns: 260,
-    foreign_keys: 47,
-    checks: 27,
+    tables: 32,
+    columns: 284,
+    foreign_keys: 52,
+    checks: 29,
     named_indexes: 32,
   });
 

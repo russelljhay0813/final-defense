@@ -15,6 +15,7 @@ import {
   createCurriculumItem,
   deleteCurriculumItem,
   createSubject,
+  updateCurriculumItem,
 } from "@/lib/api";
 import { YEAR_LEVELS, SEMESTERS } from "@/lib/subjects-store";
 import { Button } from "@/components/ui/button";
@@ -61,6 +62,8 @@ function RegistrarCurriculum() {
     units: 3,
   });
   const [openSemesters, setOpenSemesters] = useState<Set<string>>(new Set());
+  const [search, setSearch] = useState("");
+  const [editingCurriculumId, setEditingCurriculumId] = useState<string | null>(null);
 
   const loadPrograms = async () => {
     try {
@@ -148,13 +151,19 @@ function RegistrarCurriculum() {
         units: Number(subjectForm.units),
       });
       // Now link it to curriculum
-      await createCurriculumItem({
+      const payload = {
         programId: selectedProgram.id,
         yearLevel: subjectForm.yearLevel || yearLevels[0],
         semester: subjectForm.semester || semesters[0],
         subjectId: subject.id,
-      });
-      toast.success("Subject added to curriculum");
+      };
+      if (editingCurriculumId) {
+        await updateCurriculumItem(editingCurriculumId, payload);
+        toast.success("Curriculum subject updated");
+      } else {
+        await createCurriculumItem(payload);
+        toast.success("Subject added to curriculum");
+      }
       setShowSubjectModal(false);
       setSubjectForm({
         yearLevel: yearLevels[0],
@@ -164,6 +173,7 @@ function RegistrarCurriculum() {
         units: 3,
       });
       loadCurriculum();
+      setEditingCurriculumId(null);
     } catch (err: any) {
       toast.error(err?.message || "Failed to add subject");
     }
@@ -186,9 +196,16 @@ function RegistrarCurriculum() {
     setShowProgramModal(true);
   };
 
-  const yearLevels = academicStructure.yearLevels.length
+  const allYearLevels = academicStructure.yearLevels.length
     ? academicStructure.yearLevels
     : YEAR_LEVELS;
+  const yearLevels =
+    selectedProgram?.durationYears != null
+      ? allYearLevels.filter((year) => {
+          const numericYear = Number(String(year).match(/\d+/)?.[0] || 0);
+          return numericYear > 0 && numericYear <= Number(selectedProgram.durationYears);
+        })
+      : allYearLevels;
   const semesters = academicStructure.semesters.length ? academicStructure.semesters : SEMESTERS;
 
   return (
@@ -211,6 +228,14 @@ function RegistrarCurriculum() {
           <Plus className="h-4 w-4 mr-2" /> Create Program
         </Button>
       </div>
+      <div className="max-w-md">
+        <Input
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          placeholder="Search subject code or title"
+          aria-label="Search curriculum"
+        />
+      </div>
 
       {programs.length === 0 ? (
         <div className="rounded-xl border border-dashed bg-card p-10 text-center">
@@ -219,7 +244,14 @@ function RegistrarCurriculum() {
       ) : (
         <div className="space-y-6">
           {programs.map((program) => {
-            const programCurriculum = curriculum.filter((c) => c.programId === program.id);
+            const normalizedSearch = search.trim().toLowerCase();
+            const programCurriculum = curriculum.filter(
+              (c) =>
+                c.programId === program.id &&
+                (!normalizedSearch ||
+                  c.subjectCode?.toLowerCase().includes(normalizedSearch) ||
+                  c.subjectTitle?.toLowerCase().includes(normalizedSearch)),
+            );
             return (
               <div key={program.id} className="rounded-xl border bg-card p-5 shadow-sm">
                 <div className="flex items-center justify-between mb-4">
@@ -298,6 +330,7 @@ function RegistrarCurriculum() {
                                     size="sm"
                                     onClick={() => {
                                       setSelectedProgram(program);
+                                      setEditingCurriculumId(null);
                                       setSubjectForm({
                                         ...subjectForm,
                                         yearLevel: year,
@@ -329,6 +362,24 @@ function RegistrarCurriculum() {
                                         <span className="text-muted-foreground">
                                           ({subj.units} units)
                                         </span>
+                                        <button
+                                          onClick={() => {
+                                            setSelectedProgram(program);
+                                            setEditingCurriculumId(subj.id);
+                                            setSubjectForm({
+                                              yearLevel: subj.yearLevel,
+                                              semester: subj.semester,
+                                              subjectCode: subj.subjectCode || "",
+                                              subjectTitle: subj.subjectTitle || "",
+                                              units: subj.units || 3,
+                                            });
+                                            setShowSubjectModal(true);
+                                          }}
+                                          className="text-primary hover:text-primary/80"
+                                          aria-label={`Edit ${subj.subjectCode}`}
+                                        >
+                                          <Pencil className="h-3 w-3" />
+                                        </button>
                                         <button
                                           onClick={() => handleRemoveSubject(subj.id)}
                                           className="text-destructive hover:text-destructive/80"
@@ -394,7 +445,9 @@ function RegistrarCurriculum() {
       <Dialog open={showSubjectModal} onOpenChange={setShowSubjectModal}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Add Curriculum Subject</DialogTitle>
+            <DialogTitle>
+              {editingCurriculumId ? "Edit Curriculum Subject" : "Add Curriculum Subject"}
+            </DialogTitle>
             <DialogDescription>
               {selectedProgram ? selectedProgram.name : "Select a program"}
             </DialogDescription>

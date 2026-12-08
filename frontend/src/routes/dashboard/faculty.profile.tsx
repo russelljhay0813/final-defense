@@ -2,7 +2,11 @@ import { createFileRoute } from "@tanstack/react-router";
 import { motion } from "framer-motion";
 import { User, Mail, BookOpen, Building2, Camera, Lock } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
-import { fetchFacultyOfferings, type SubjectOffering } from "@/lib/api";
+import {
+  fetchFacultyOfferings,
+  getStoredFacultyTermFilters,
+  type SubjectOffering,
+} from "@/lib/api";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
@@ -22,7 +26,7 @@ function FacultyProfile() {
     const loadAssignedOfferings = async () => {
       if (!user?.id) return;
       try {
-        setAssignedOfferings(await fetchFacultyOfferings());
+        setAssignedOfferings(await fetchFacultyOfferings(getStoredFacultyTermFilters()));
       } catch {
         setAssignedOfferings([]);
       }
@@ -94,9 +98,7 @@ function FacultyProfile() {
           </div>
           <div>
             <span className="text-xs text-muted-foreground">Department</span>
-            <p className="font-medium text-foreground">
-              {user?.program || "—"}
-            </p>
+            <p className="font-medium text-foreground">{user?.program || "—"}</p>
           </div>
         </div>
       </div>

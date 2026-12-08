@@ -5,6 +5,7 @@ import { useEffect, useState, useCallback, useMemo } from "react";
 import {
   fetchFacultyOfferingStudents,
   fetchFacultyOfferings,
+  getStoredFacultyTermFilters,
   fetchGrades,
   fetchAttendanceRecords,
   type FacultyRosterStudent,
@@ -30,7 +31,7 @@ function SubjectDetailsPage() {
 
   const loadOffering = useCallback(async () => {
     try {
-      const allOfferings = await fetchFacultyOfferings();
+      const allOfferings = await fetchFacultyOfferings(getStoredFacultyTermFilters());
       const found = allOfferings.find((o) => o.id === offeringId);
       if (found) {
         setOffering(found);

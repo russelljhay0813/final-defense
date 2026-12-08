@@ -4,7 +4,11 @@ import { motion, AnimatePresence } from "framer-motion";
 import { Megaphone, Plus, X, Search, Calendar as CalendarIcon, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/lib/auth-context";
-import { fetchFacultyOfferings, type SubjectOffering } from "@/lib/api";
+import {
+  fetchFacultyOfferings,
+  getStoredFacultyTermFilters,
+  type SubjectOffering,
+} from "@/lib/api";
 
 export const Route = createFileRoute("/dashboard/faculty/announcements")({
   component: FacultyAnnouncements,
@@ -39,7 +43,7 @@ function FacultyAnnouncements() {
   const loadFacultyOfferings = useCallback(async () => {
     if (!user?.id) return;
     try {
-      setFacultyOfferings(await fetchFacultyOfferings());
+      setFacultyOfferings(await fetchFacultyOfferings(getStoredFacultyTermFilters()));
     } catch {
       setFacultyOfferings([]);
     }

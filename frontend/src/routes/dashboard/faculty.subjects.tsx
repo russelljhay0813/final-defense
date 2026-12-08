@@ -5,6 +5,7 @@ import { FacultyBreadcrumb } from "@/components/FacultyBreadcrumb";
 import { useEffect, useState, useCallback } from "react";
 import {
   fetchFacultyOfferings,
+  getStoredFacultyTermFilters,
   fetchEnrollments,
   type StudentEnrollment,
   type SubjectOffering,
@@ -22,7 +23,7 @@ function FacultyMySubjects() {
   const loadFacultyOfferings = useCallback(async () => {
     setLoading(true);
     try {
-      setFacultyOfferings(await fetchFacultyOfferings());
+      setFacultyOfferings(await fetchFacultyOfferings(getStoredFacultyTermFilters()));
     } catch {
       setFacultyOfferings([]);
     } finally {

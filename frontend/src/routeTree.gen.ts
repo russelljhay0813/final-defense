@@ -38,6 +38,7 @@ import { Route as DashboardFacultySubjectsRouteImport } from './routes/dashboard
 import { Route as DashboardRegistrarIndexRouteImport } from './routes/dashboard/registrar.index'
 import { Route as DashboardRegistrarAnalyticsRouteImport } from './routes/dashboard/registrar.analytics'
 import { Route as DashboardRegistrarAnnouncementsRouteImport } from './routes/dashboard/registrar.announcements'
+import { Route as DashboardRegistrarCorRouteImport } from './routes/dashboard/registrar.cor'
 import { Route as DashboardRegistrarCurriculumRouteImport } from './routes/dashboard/registrar.curriculum'
 import { Route as DashboardRegistrarEnrollmentRouteImport } from './routes/dashboard/registrar.enrollment'
 import { Route as DashboardRegistrarEvaluationsRouteImport } from './routes/dashboard/registrar.evaluations'
@@ -47,15 +48,18 @@ import { Route as DashboardRegistrarRecordsRouteImport } from './routes/dashboar
 import { Route as DashboardRegistrarReenrollmentRouteImport } from './routes/dashboard/registrar.reenrollment'
 import { Route as DashboardRegistrarRegistrationsRouteImport } from './routes/dashboard/registrar.registrations'
 import { Route as DashboardRegistrarReportsRouteImport } from './routes/dashboard/registrar.reports'
+import { Route as DashboardRegistrarRequestsRouteImport } from './routes/dashboard/registrar.requests'
 import { Route as DashboardRegistrarStudentsRouteImport } from './routes/dashboard/registrar.students'
 import { Route as DashboardRegistrarSubjectsRouteImport } from './routes/dashboard/registrar.subjects'
 import { Route as DashboardRegistrarTranscriptsRouteImport } from './routes/dashboard/registrar.transcripts'
 import { Route as DashboardStudentIndexRouteImport } from './routes/dashboard/student.index'
 import { Route as DashboardStudentAttendanceRouteImport } from './routes/dashboard/student.attendance'
+import { Route as DashboardStudentCorRouteImport } from './routes/dashboard/student.cor'
 import { Route as DashboardStudentEnrollmentRouteImport } from './routes/dashboard/student.enrollment'
 import { Route as DashboardStudentFacultyEvaluationRouteImport } from './routes/dashboard/student.faculty-evaluation'
 import { Route as DashboardStudentGradesRouteImport } from './routes/dashboard/student.grades'
 import { Route as DashboardStudentProfileRouteImport } from './routes/dashboard/student.profile'
+import { Route as DashboardStudentRequestsRouteImport } from './routes/dashboard/student.requests'
 import { Route as DashboardStudentScheduleRouteImport } from './routes/dashboard/student.schedule'
 
 const IndexRoute = IndexRouteImport.update({
@@ -213,6 +217,11 @@ const DashboardRegistrarAnnouncementsRoute =
     path: '/announcements',
     getParentRoute: () => DashboardRegistrarRoute,
   } as any)
+const DashboardRegistrarCorRoute = DashboardRegistrarCorRouteImport.update({
+  id: '/cor',
+  path: '/cor',
+  getParentRoute: () => DashboardRegistrarRoute,
+} as any)
 const DashboardRegistrarCurriculumRoute =
   DashboardRegistrarCurriculumRouteImport.update({
     id: '/curriculum',
@@ -267,6 +276,12 @@ const DashboardRegistrarReportsRoute =
     path: '/reports',
     getParentRoute: () => DashboardRegistrarRoute,
   } as any)
+const DashboardRegistrarRequestsRoute =
+  DashboardRegistrarRequestsRouteImport.update({
+    id: '/requests',
+    path: '/requests',
+    getParentRoute: () => DashboardRegistrarRoute,
+  } as any)
 const DashboardRegistrarStudentsRoute =
   DashboardRegistrarStudentsRouteImport.update({
     id: '/students',
@@ -296,6 +311,11 @@ const DashboardStudentAttendanceRoute =
     path: '/attendance',
     getParentRoute: () => DashboardStudentRoute,
   } as any)
+const DashboardStudentCorRoute = DashboardStudentCorRouteImport.update({
+  id: '/cor',
+  path: '/cor',
+  getParentRoute: () => DashboardStudentRoute,
+} as any)
 const DashboardStudentEnrollmentRoute =
   DashboardStudentEnrollmentRouteImport.update({
     id: '/enrollment',
@@ -318,6 +338,12 @@ const DashboardStudentProfileRoute = DashboardStudentProfileRouteImport.update({
   path: '/profile',
   getParentRoute: () => DashboardStudentRoute,
 } as any)
+const DashboardStudentRequestsRoute =
+  DashboardStudentRequestsRouteImport.update({
+    id: '/requests',
+    path: '/requests',
+    getParentRoute: () => DashboardStudentRoute,
+  } as any)
 const DashboardStudentScheduleRoute =
   DashboardStudentScheduleRouteImport.update({
     id: '/schedule',
@@ -352,6 +378,7 @@ export interface FileRoutesByFullPath {
   '/dashboard/faculty/subjects': typeof DashboardFacultySubjectsRoute
   '/dashboard/registrar/analytics': typeof DashboardRegistrarAnalyticsRoute
   '/dashboard/registrar/announcements': typeof DashboardRegistrarAnnouncementsRoute
+  '/dashboard/registrar/cor': typeof DashboardRegistrarCorRoute
   '/dashboard/registrar/curriculum': typeof DashboardRegistrarCurriculumRoute
   '/dashboard/registrar/enrollment': typeof DashboardRegistrarEnrollmentRoute
   '/dashboard/registrar/evaluations': typeof DashboardRegistrarEvaluationsRoute
@@ -361,14 +388,17 @@ export interface FileRoutesByFullPath {
   '/dashboard/registrar/reenrollment': typeof DashboardRegistrarReenrollmentRoute
   '/dashboard/registrar/registrations': typeof DashboardRegistrarRegistrationsRoute
   '/dashboard/registrar/reports': typeof DashboardRegistrarReportsRoute
+  '/dashboard/registrar/requests': typeof DashboardRegistrarRequestsRoute
   '/dashboard/registrar/students': typeof DashboardRegistrarStudentsRoute
   '/dashboard/registrar/subjects': typeof DashboardRegistrarSubjectsRoute
   '/dashboard/registrar/transcripts': typeof DashboardRegistrarTranscriptsRoute
   '/dashboard/student/attendance': typeof DashboardStudentAttendanceRoute
+  '/dashboard/student/cor': typeof DashboardStudentCorRoute
   '/dashboard/student/enrollment': typeof DashboardStudentEnrollmentRoute
   '/dashboard/student/faculty-evaluation': typeof DashboardStudentFacultyEvaluationRoute
   '/dashboard/student/grades': typeof DashboardStudentGradesRoute
   '/dashboard/student/profile': typeof DashboardStudentProfileRoute
+  '/dashboard/student/requests': typeof DashboardStudentRequestsRoute
   '/dashboard/student/schedule': typeof DashboardStudentScheduleRoute
   '/dashboard/admin/': typeof DashboardAdminIndexRoute
   '/dashboard/faculty/': typeof DashboardFacultyIndexRoute
@@ -398,6 +428,7 @@ export interface FileRoutesByTo {
   '/dashboard/faculty/subjects': typeof DashboardFacultySubjectsRoute
   '/dashboard/registrar/analytics': typeof DashboardRegistrarAnalyticsRoute
   '/dashboard/registrar/announcements': typeof DashboardRegistrarAnnouncementsRoute
+  '/dashboard/registrar/cor': typeof DashboardRegistrarCorRoute
   '/dashboard/registrar/curriculum': typeof DashboardRegistrarCurriculumRoute
   '/dashboard/registrar/enrollment': typeof DashboardRegistrarEnrollmentRoute
   '/dashboard/registrar/evaluations': typeof DashboardRegistrarEvaluationsRoute
@@ -407,14 +438,17 @@ export interface FileRoutesByTo {
   '/dashboard/registrar/reenrollment': typeof DashboardRegistrarReenrollmentRoute
   '/dashboard/registrar/registrations': typeof DashboardRegistrarRegistrationsRoute
   '/dashboard/registrar/reports': typeof DashboardRegistrarReportsRoute
+  '/dashboard/registrar/requests': typeof DashboardRegistrarRequestsRoute
   '/dashboard/registrar/students': typeof DashboardRegistrarStudentsRoute
   '/dashboard/registrar/subjects': typeof DashboardRegistrarSubjectsRoute
   '/dashboard/registrar/transcripts': typeof DashboardRegistrarTranscriptsRoute
   '/dashboard/student/attendance': typeof DashboardStudentAttendanceRoute
+  '/dashboard/student/cor': typeof DashboardStudentCorRoute
   '/dashboard/student/enrollment': typeof DashboardStudentEnrollmentRoute
   '/dashboard/student/faculty-evaluation': typeof DashboardStudentFacultyEvaluationRoute
   '/dashboard/student/grades': typeof DashboardStudentGradesRoute
   '/dashboard/student/profile': typeof DashboardStudentProfileRoute
+  '/dashboard/student/requests': typeof DashboardStudentRequestsRoute
   '/dashboard/student/schedule': typeof DashboardStudentScheduleRoute
   '/dashboard/admin': typeof DashboardAdminIndexRoute
   '/dashboard/faculty': typeof DashboardFacultyIndexRoute
@@ -449,6 +483,7 @@ export interface FileRoutesById {
   '/dashboard/faculty/subjects': typeof DashboardFacultySubjectsRoute
   '/dashboard/registrar/analytics': typeof DashboardRegistrarAnalyticsRoute
   '/dashboard/registrar/announcements': typeof DashboardRegistrarAnnouncementsRoute
+  '/dashboard/registrar/cor': typeof DashboardRegistrarCorRoute
   '/dashboard/registrar/curriculum': typeof DashboardRegistrarCurriculumRoute
   '/dashboard/registrar/enrollment': typeof DashboardRegistrarEnrollmentRoute
   '/dashboard/registrar/evaluations': typeof DashboardRegistrarEvaluationsRoute
@@ -458,14 +493,17 @@ export interface FileRoutesById {
   '/dashboard/registrar/reenrollment': typeof DashboardRegistrarReenrollmentRoute
   '/dashboard/registrar/registrations': typeof DashboardRegistrarRegistrationsRoute
   '/dashboard/registrar/reports': typeof DashboardRegistrarReportsRoute
+  '/dashboard/registrar/requests': typeof DashboardRegistrarRequestsRoute
   '/dashboard/registrar/students': typeof DashboardRegistrarStudentsRoute
   '/dashboard/registrar/subjects': typeof DashboardRegistrarSubjectsRoute
   '/dashboard/registrar/transcripts': typeof DashboardRegistrarTranscriptsRoute
   '/dashboard/student/attendance': typeof DashboardStudentAttendanceRoute
+  '/dashboard/student/cor': typeof DashboardStudentCorRoute
   '/dashboard/student/enrollment': typeof DashboardStudentEnrollmentRoute
   '/dashboard/student/faculty-evaluation': typeof DashboardStudentFacultyEvaluationRoute
   '/dashboard/student/grades': typeof DashboardStudentGradesRoute
   '/dashboard/student/profile': typeof DashboardStudentProfileRoute
+  '/dashboard/student/requests': typeof DashboardStudentRequestsRoute
   '/dashboard/student/schedule': typeof DashboardStudentScheduleRoute
   '/dashboard/admin/': typeof DashboardAdminIndexRoute
   '/dashboard/faculty/': typeof DashboardFacultyIndexRoute
@@ -501,6 +539,7 @@ export interface FileRouteTypes {
     | '/dashboard/faculty/subjects'
     | '/dashboard/registrar/analytics'
     | '/dashboard/registrar/announcements'
+    | '/dashboard/registrar/cor'
     | '/dashboard/registrar/curriculum'
     | '/dashboard/registrar/enrollment'
     | '/dashboard/registrar/evaluations'
@@ -510,14 +549,17 @@ export interface FileRouteTypes {
     | '/dashboard/registrar/reenrollment'
     | '/dashboard/registrar/registrations'
     | '/dashboard/registrar/reports'
+    | '/dashboard/registrar/requests'
     | '/dashboard/registrar/students'
     | '/dashboard/registrar/subjects'
     | '/dashboard/registrar/transcripts'
     | '/dashboard/student/attendance'
+    | '/dashboard/student/cor'
     | '/dashboard/student/enrollment'
     | '/dashboard/student/faculty-evaluation'
     | '/dashboard/student/grades'
     | '/dashboard/student/profile'
+    | '/dashboard/student/requests'
     | '/dashboard/student/schedule'
     | '/dashboard/admin/'
     | '/dashboard/faculty/'
@@ -547,6 +589,7 @@ export interface FileRouteTypes {
     | '/dashboard/faculty/subjects'
     | '/dashboard/registrar/analytics'
     | '/dashboard/registrar/announcements'
+    | '/dashboard/registrar/cor'
     | '/dashboard/registrar/curriculum'
     | '/dashboard/registrar/enrollment'
     | '/dashboard/registrar/evaluations'
@@ -556,14 +599,17 @@ export interface FileRouteTypes {
     | '/dashboard/registrar/reenrollment'
     | '/dashboard/registrar/registrations'
     | '/dashboard/registrar/reports'
+    | '/dashboard/registrar/requests'
     | '/dashboard/registrar/students'
     | '/dashboard/registrar/subjects'
     | '/dashboard/registrar/transcripts'
     | '/dashboard/student/attendance'
+    | '/dashboard/student/cor'
     | '/dashboard/student/enrollment'
     | '/dashboard/student/faculty-evaluation'
     | '/dashboard/student/grades'
     | '/dashboard/student/profile'
+    | '/dashboard/student/requests'
     | '/dashboard/student/schedule'
     | '/dashboard/admin'
     | '/dashboard/faculty'
@@ -597,6 +643,7 @@ export interface FileRouteTypes {
     | '/dashboard/faculty/subjects'
     | '/dashboard/registrar/analytics'
     | '/dashboard/registrar/announcements'
+    | '/dashboard/registrar/cor'
     | '/dashboard/registrar/curriculum'
     | '/dashboard/registrar/enrollment'
     | '/dashboard/registrar/evaluations'
@@ -606,14 +653,17 @@ export interface FileRouteTypes {
     | '/dashboard/registrar/reenrollment'
     | '/dashboard/registrar/registrations'
     | '/dashboard/registrar/reports'
+    | '/dashboard/registrar/requests'
     | '/dashboard/registrar/students'
     | '/dashboard/registrar/subjects'
     | '/dashboard/registrar/transcripts'
     | '/dashboard/student/attendance'
+    | '/dashboard/student/cor'
     | '/dashboard/student/enrollment'
     | '/dashboard/student/faculty-evaluation'
     | '/dashboard/student/grades'
     | '/dashboard/student/profile'
+    | '/dashboard/student/requests'
     | '/dashboard/student/schedule'
     | '/dashboard/admin/'
     | '/dashboard/faculty/'
@@ -833,6 +883,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DashboardRegistrarAnnouncementsRouteImport
       parentRoute: typeof DashboardRegistrarRoute
     }
+    '/dashboard/registrar/cor': {
+      id: '/dashboard/registrar/cor'
+      path: '/cor'
+      fullPath: '/dashboard/registrar/cor'
+      preLoaderRoute: typeof DashboardRegistrarCorRouteImport
+      parentRoute: typeof DashboardRegistrarRoute
+    }
     '/dashboard/registrar/curriculum': {
       id: '/dashboard/registrar/curriculum'
       path: '/curriculum'
@@ -896,6 +953,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DashboardRegistrarReportsRouteImport
       parentRoute: typeof DashboardRegistrarRoute
     }
+    '/dashboard/registrar/requests': {
+      id: '/dashboard/registrar/requests'
+      path: '/requests'
+      fullPath: '/dashboard/registrar/requests'
+      preLoaderRoute: typeof DashboardRegistrarRequestsRouteImport
+      parentRoute: typeof DashboardRegistrarRoute
+    }
     '/dashboard/registrar/students': {
       id: '/dashboard/registrar/students'
       path: '/students'
@@ -931,6 +995,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DashboardStudentAttendanceRouteImport
       parentRoute: typeof DashboardStudentRoute
     }
+    '/dashboard/student/cor': {
+      id: '/dashboard/student/cor'
+      path: '/cor'
+      fullPath: '/dashboard/student/cor'
+      preLoaderRoute: typeof DashboardStudentCorRouteImport
+      parentRoute: typeof DashboardStudentRoute
+    }
     '/dashboard/student/enrollment': {
       id: '/dashboard/student/enrollment'
       path: '/enrollment'
@@ -957,6 +1028,13 @@ declare module '@tanstack/react-router' {
       path: '/profile'
       fullPath: '/dashboard/student/profile'
       preLoaderRoute: typeof DashboardStudentProfileRouteImport
+      parentRoute: typeof DashboardStudentRoute
+    }
+    '/dashboard/student/requests': {
+      id: '/dashboard/student/requests'
+      path: '/requests'
+      fullPath: '/dashboard/student/requests'
+      preLoaderRoute: typeof DashboardStudentRequestsRouteImport
       parentRoute: typeof DashboardStudentRoute
     }
     '/dashboard/student/schedule': {
@@ -1025,6 +1103,7 @@ const DashboardFacultyRouteWithChildren =
 interface DashboardRegistrarRouteChildren {
   DashboardRegistrarAnalyticsRoute: typeof DashboardRegistrarAnalyticsRoute
   DashboardRegistrarAnnouncementsRoute: typeof DashboardRegistrarAnnouncementsRoute
+  DashboardRegistrarCorRoute: typeof DashboardRegistrarCorRoute
   DashboardRegistrarCurriculumRoute: typeof DashboardRegistrarCurriculumRoute
   DashboardRegistrarEnrollmentRoute: typeof DashboardRegistrarEnrollmentRoute
   DashboardRegistrarEvaluationsRoute: typeof DashboardRegistrarEvaluationsRoute
@@ -1034,6 +1113,7 @@ interface DashboardRegistrarRouteChildren {
   DashboardRegistrarReenrollmentRoute: typeof DashboardRegistrarReenrollmentRoute
   DashboardRegistrarRegistrationsRoute: typeof DashboardRegistrarRegistrationsRoute
   DashboardRegistrarReportsRoute: typeof DashboardRegistrarReportsRoute
+  DashboardRegistrarRequestsRoute: typeof DashboardRegistrarRequestsRoute
   DashboardRegistrarStudentsRoute: typeof DashboardRegistrarStudentsRoute
   DashboardRegistrarSubjectsRoute: typeof DashboardRegistrarSubjectsRoute
   DashboardRegistrarTranscriptsRoute: typeof DashboardRegistrarTranscriptsRoute
@@ -1043,6 +1123,7 @@ interface DashboardRegistrarRouteChildren {
 const DashboardRegistrarRouteChildren: DashboardRegistrarRouteChildren = {
   DashboardRegistrarAnalyticsRoute: DashboardRegistrarAnalyticsRoute,
   DashboardRegistrarAnnouncementsRoute: DashboardRegistrarAnnouncementsRoute,
+  DashboardRegistrarCorRoute: DashboardRegistrarCorRoute,
   DashboardRegistrarCurriculumRoute: DashboardRegistrarCurriculumRoute,
   DashboardRegistrarEnrollmentRoute: DashboardRegistrarEnrollmentRoute,
   DashboardRegistrarEvaluationsRoute: DashboardRegistrarEvaluationsRoute,
@@ -1052,6 +1133,7 @@ const DashboardRegistrarRouteChildren: DashboardRegistrarRouteChildren = {
   DashboardRegistrarReenrollmentRoute: DashboardRegistrarReenrollmentRoute,
   DashboardRegistrarRegistrationsRoute: DashboardRegistrarRegistrationsRoute,
   DashboardRegistrarReportsRoute: DashboardRegistrarReportsRoute,
+  DashboardRegistrarRequestsRoute: DashboardRegistrarRequestsRoute,
   DashboardRegistrarStudentsRoute: DashboardRegistrarStudentsRoute,
   DashboardRegistrarSubjectsRoute: DashboardRegistrarSubjectsRoute,
   DashboardRegistrarTranscriptsRoute: DashboardRegistrarTranscriptsRoute,
@@ -1063,21 +1145,25 @@ const DashboardRegistrarRouteWithChildren =
 
 interface DashboardStudentRouteChildren {
   DashboardStudentAttendanceRoute: typeof DashboardStudentAttendanceRoute
+  DashboardStudentCorRoute: typeof DashboardStudentCorRoute
   DashboardStudentEnrollmentRoute: typeof DashboardStudentEnrollmentRoute
   DashboardStudentFacultyEvaluationRoute: typeof DashboardStudentFacultyEvaluationRoute
   DashboardStudentGradesRoute: typeof DashboardStudentGradesRoute
   DashboardStudentProfileRoute: typeof DashboardStudentProfileRoute
+  DashboardStudentRequestsRoute: typeof DashboardStudentRequestsRoute
   DashboardStudentScheduleRoute: typeof DashboardStudentScheduleRoute
   DashboardStudentIndexRoute: typeof DashboardStudentIndexRoute
 }
 
 const DashboardStudentRouteChildren: DashboardStudentRouteChildren = {
   DashboardStudentAttendanceRoute: DashboardStudentAttendanceRoute,
+  DashboardStudentCorRoute: DashboardStudentCorRoute,
   DashboardStudentEnrollmentRoute: DashboardStudentEnrollmentRoute,
   DashboardStudentFacultyEvaluationRoute:
     DashboardStudentFacultyEvaluationRoute,
   DashboardStudentGradesRoute: DashboardStudentGradesRoute,
   DashboardStudentProfileRoute: DashboardStudentProfileRoute,
+  DashboardStudentRequestsRoute: DashboardStudentRequestsRoute,
   DashboardStudentScheduleRoute: DashboardStudentScheduleRoute,
   DashboardStudentIndexRoute: DashboardStudentIndexRoute,
 }

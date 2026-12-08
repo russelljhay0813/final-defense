@@ -24,6 +24,7 @@ CREATE TABLE public."programs" (
   "id" TEXT PRIMARY KEY,
   "name" TEXT NOT NULL UNIQUE,
   "description" TEXT,
+  "durationYears" INTEGER,
   "status" TEXT NOT NULL DEFAULT 'active' CHECK ("status" IN ('active', 'archived')),
   "createdAt" BIGINT NOT NULL
 );
@@ -441,5 +442,43 @@ CREATE INDEX "idx_subjectOfferings_semesterId" ON public."subjectOfferings" ("se
 CREATE INDEX "idx_subjectOfferings_subjectId" ON public."subjectOfferings" ("subjectId");
 CREATE UNIQUE INDEX "idx_faculty_evaluations_year_semester"
   ON public."faculty_evaluations" ("academicYearId", "semesterId");
+
+CREATE TABLE public."studentRequestTypes" (
+  "id" TEXT PRIMARY KEY,
+  "code" TEXT NOT NULL UNIQUE,
+  "name" TEXT NOT NULL,
+  "description" TEXT,
+  "status" TEXT NOT NULL DEFAULT 'active' CHECK ("status" IN ('active', 'inactive')),
+  "createdAt" BIGINT NOT NULL
+);
+
+CREATE TABLE public."studentRequests" (
+  "id" TEXT PRIMARY KEY,
+  "studentId" TEXT NOT NULL,
+  "requestTypeId" TEXT NOT NULL,
+  "details" TEXT,
+  "purpose" TEXT,
+  "status" TEXT NOT NULL DEFAULT 'pending'
+    CHECK ("status" IN ('pending', 'under_review', 'approved', 'rejected', 'completed')),
+  "remarks" TEXT,
+  "submittedAt" BIGINT NOT NULL,
+  "updatedAt" BIGINT NOT NULL,
+  "reviewedAt" BIGINT,
+  "reviewedBy" TEXT,
+  FOREIGN KEY ("studentId") REFERENCES public."students" ("id") ON DELETE CASCADE,
+  FOREIGN KEY ("requestTypeId") REFERENCES public."studentRequestTypes" ("id") ON DELETE RESTRICT,
+  FOREIGN KEY ("reviewedBy") REFERENCES public."users" ("id") ON DELETE SET NULL
+);
+
+CREATE TABLE public."studentRequestHistory" (
+  "id" TEXT PRIMARY KEY,
+  "requestId" TEXT NOT NULL,
+  "status" TEXT NOT NULL,
+  "remarks" TEXT,
+  "changedBy" TEXT,
+  "changedAt" BIGINT NOT NULL,
+  FOREIGN KEY ("requestId") REFERENCES public."studentRequests" ("id") ON DELETE CASCADE,
+  FOREIGN KEY ("changedBy") REFERENCES public."users" ("id") ON DELETE SET NULL
+);
 
 COMMIT;

@@ -9,6 +9,7 @@
     "seed:test": "node seed-test-data.mjs",
     "seed:test:reset": "node seed-test-data.mjs --reset",
     "audit:test": "node audit-test-data.mjs",
+    "seed:step1-demo": "node demo-data/create-step1-academic-demo.mjs",
     "migrate:postgres": "node migration/import-sqlite-to-postgres.mjs",
     "verify:supabase-test": "node migration/prepare-supabase-test-project.mjs --verify",
     "schema:supabase-test": "node migration/prepare-supabase-test-project.mjs --apply-schema",

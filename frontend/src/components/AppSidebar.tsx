@@ -49,6 +49,8 @@ const roleNavItems: Record<UserRole, NavItem[]> = {
     { title: "Dashboard", url: "/dashboard/student", icon: LayoutDashboard },
     { title: "My Profile", url: "/dashboard/student/profile", icon: Settings },
     { title: "Enrollment", url: "/dashboard/student/enrollment", icon: ClipboardList },
+    { title: "Certificate of Registration", url: "/dashboard/student/cor", icon: Printer },
+    { title: "Request Forms", url: "/dashboard/student/requests", icon: FileText },
     { title: "Grades", url: "/dashboard/student/grades", icon: BookOpen },
     {
       title: "Faculty Evaluation",
@@ -87,6 +89,8 @@ const roleNavItems: Record<UserRole, NavItem[]> = {
     { title: "Student Applications", url: "/dashboard/registrar/registrations", icon: UserPlus },
     { title: "Student Registration", url: "/dashboard/registrar/students", icon: UserCheck },
     { title: "Enrollment", url: "/dashboard/registrar/enrollment", icon: ClipboardList },
+    { title: "Student COR", url: "/dashboard/registrar/cor", icon: Printer },
+    { title: "Student Requests", url: "/dashboard/registrar/requests", icon: FileText },
     { title: "Re-enrollment", url: "/dashboard/registrar/reenrollment", icon: RefreshCw },
     { title: "Programs & Curriculum", url: "/dashboard/registrar/curriculum", icon: Building2 },
     { title: "Subject Offerings", url: "/dashboard/registrar/subjects", icon: BookOpen },

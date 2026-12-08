@@ -4,6 +4,7 @@ import { BookOpen, Users, Search } from "lucide-react";
 import {
   fetchFacultyOfferingStudents,
   fetchFacultyOfferings,
+  getStoredFacultyTermFilters,
   fetchGrades,
   fetchAttendanceRecords,
   type FacultyRosterStudent,
@@ -33,7 +34,7 @@ function FacultyClassList() {
   const loadFacultyOfferings = useCallback(async () => {
     setLoadingOfferings(true);
     try {
-      setFacultyOfferings(await fetchFacultyOfferings());
+      setFacultyOfferings(await fetchFacultyOfferings(getStoredFacultyTermFilters()));
     } catch {
       setFacultyOfferings([]);
     } finally {

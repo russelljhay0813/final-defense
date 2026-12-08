@@ -17,7 +17,8 @@
     "backend:start": "cd backend && npm start",
     "seed:test": "cd backend && npm run seed:test",
     "seed:test:reset": "cd backend && npm run seed:test:reset",
-    "audit:test": "cd backend && npm run audit:test"
+    "audit:test": "cd backend && npm run audit:test",
+    "seed:step1-demo": "cd backend && npm run seed:step1-demo"
   },
   "dependencies": {
     "@cloudflare/vite-plugin": "^1.25.5",

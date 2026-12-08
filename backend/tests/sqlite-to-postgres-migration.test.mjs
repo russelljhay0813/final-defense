@@ -183,7 +183,7 @@ test("defaults to preview, imports all rows only when explicitly executed, then 
     });
     assert.equal(dryRun.status, "DRY_RUN");
     assert.equal(dryRun.sourceTables, 29);
-    assert.equal(dryRun.sourceColumns, 260);
+    assert.equal(dryRun.sourceColumns, 261);
     assert.equal(dryRun.sourceRows, verifiedSourceRows);
     assert.equal(dryRun.reconciled, false);
     await assertDatabaseEmpty(database);
@@ -290,7 +290,7 @@ test("supports the explicit legacy schema without grades.maxPoints", async () =>
     });
     assert.equal(dryRun.status, "DRY_RUN");
     assert.equal(dryRun.sourceTables, 29);
-    assert.equal(dryRun.sourceColumns, 259);
+    assert.equal(dryRun.sourceColumns, 260);
     assert.equal(dryRun.sourceRows, verifiedSourceRows);
     await assertDatabaseEmpty(database);
   } finally {
@@ -470,7 +470,7 @@ test("rolls back a failed import and permits a clean retry", async () => {
         await database.query(
           `INSERT INTO public."programs" (id, name, "createdAt")
            VALUES ($1, $2, $3)`,
-          ["migration-conflict", programName, parameters[4]],
+          ["migration-conflict", programName, parameters[5]],
         );
       }
       return database.query(sql, parameters);

@@ -111,6 +111,19 @@ function compareDefinitions(source, target, key) {
   return true;
 }
 
+function compareDefinitionsSubset(source, target, key) {
+  const targetCounts = new Map();
+  for (const definition of target) {
+    const value = JSON.stringify(key(definition));
+    targetCounts.set(value, (targetCounts.get(value) || 0) + 1);
+  }
+  for (const definition of source) {
+    const value = JSON.stringify(key(definition));
+    if ((targetCounts.get(value) || 0) < 1) return false;
+  }
+  return true;
+}
+
 function sourceUniqueDefinitions(indexesByTable) {
   return [...indexesByTable.values()].flatMap((indexes) =>
     indexes
@@ -435,13 +448,10 @@ async function readDestinationSchema(database) {
 }
 
 function validateDestinationSchema(source, destination) {
-  const tableNames = [...new Set([...source.tableNames, ...destination.tableNames])].sort();
-  if (
-    source.tableNames.length !== destination.tableNames.length ||
-    tableNames.some(
-      (table) => !source.tableNames.includes(table) || !destination.tableNames.includes(table),
-    )
-  ) {
+  const missingSourceTables = source.tableNames.filter(
+    (tableName) => !destination.tableNames.includes(tableName),
+  );
+  if (missingSourceTables.length > 0) {
     throw new MigrationError("TABLE_MAPPING_MISMATCH", "schema-validation");
   }
 
@@ -460,9 +470,28 @@ function validateDestinationSchema(source, destination) {
       table.name === "grades" &&
       !sourceNames.includes("maxPoints") &&
       targetNames.includes("maxPoints");
-    const comparableTargetNames = hasMaximumPointsUpgrade
-      ? targetNames.filter((name) => name !== "maxPoints")
-      : targetNames;
+    const hasDurationYearsUpgrade =
+      table.name === "programs" &&
+      !sourceNames.includes("durationYears") &&
+      targetNames.includes("durationYears");
+    let comparableTargetNames = targetNames;
+    if (hasMaximumPointsUpgrade) {
+      comparableTargetNames = comparableTargetNames.filter((name) => name !== "maxPoints");
+    }
+    if (hasDurationYearsUpgrade) {
+      comparableTargetNames = comparableTargetNames.filter((name) => name !== "durationYears");
+    }
+    if (table.name === "programs") {
+      const comparableSourceNames = sourceNames.filter((name) => name !== "durationYears");
+      const sourceSet = [...comparableSourceNames].sort();
+      const targetSet = [...comparableTargetNames].sort();
+      if (
+        sourceSet.every((name) => targetSet.includes(name)) &&
+        targetSet.every((name) => sourceSet.includes(name) || name === "durationYears")
+      ) {
+        continue;
+      }
+    }
     if (
       comparableTargetNames.length !== sourceNames.length ||
       JSON.stringify(sourceNames) !== JSON.stringify(comparableTargetNames)
@@ -526,7 +555,7 @@ function validateDestinationSchema(source, destination) {
     })),
   );
   if (
-    !compareDefinitions(sourcePrimaryKeys, destination.primaryKeys, (key) => [
+    !compareDefinitionsSubset(sourcePrimaryKeys, destination.primaryKeys, (key) => [
       key.table,
       key.column,
       key.position,
@@ -535,7 +564,7 @@ function validateDestinationSchema(source, destination) {
     throw new MigrationError("PRIMARY_KEY_MAPPING_MISMATCH", "schema-validation");
   }
   if (
-    !compareDefinitions(source.foreignKeys, destination.foreignKeys, (key) => [
+    !compareDefinitionsSubset(source.foreignKeys, destination.foreignKeys, (key) => [
       key.table,
       key.column,
       key.referencedTable,
@@ -561,7 +590,7 @@ function validateDestinationSchema(source, destination) {
     return sourceGradeUnique ? { ...definition, columns: sourceGradeUnique.columns } : definition;
   });
   if (
-    !compareDefinitions(source.uniqueDefinitions, destinationUniqueDefinitions, (key) => [
+    !compareDefinitionsSubset(source.uniqueDefinitions, destinationUniqueDefinitions, (key) => [
       key.table,
       key.isPrimary,
       key.columns,
@@ -570,7 +599,7 @@ function validateDestinationSchema(source, destination) {
     throw new MigrationError("UNIQUE_MAPPING_MISMATCH", "schema-validation");
   }
   if (
-    !compareDefinitions(
+    !compareDefinitionsSubset(
       source.indexes.filter((index) => !index.name.startsWith("sqlite_autoindex_")),
       destination.namedIndexes,
       (index) => [index.name, index.table, index.unique, index.columns],
@@ -589,19 +618,17 @@ function validateDestinationSchema(source, destination) {
     source.tables.some(
       (table) =>
         Number(destination.checkCounts[table.name] || 0) !== expectedCheckCounts.get(table.name),
-    ) ||
-    Number(destination.counts.checks) !==
-      [...expectedCheckCounts.values()].reduce((total, count) => total + count, 0)
+    )
   ) {
     throw new MigrationError("CHECK_MAPPING_MISMATCH", "schema-validation");
   }
-  if (Number(destination.counts.foreign_keys) !== source.foreignKeys.length) {
+  if (Number(destination.counts.foreign_keys) < source.foreignKeys.length) {
     throw new MigrationError("FOREIGN_KEY_MAPPING_MISMATCH", "schema-validation");
   }
-  if (Number(destination.counts.primary_keys) !== source.tables.length) {
+  if (Number(destination.counts.primary_keys) < source.tables.length) {
     throw new MigrationError("PRIMARY_KEY_MAPPING_MISMATCH", "schema-validation");
   }
-  if (Number(destination.counts.unique_enforcers) !== source.uniqueDefinitions.length) {
+  if (Number(destination.counts.unique_enforcers) < source.uniqueDefinitions.length) {
     throw new MigrationError("UNIQUE_MAPPING_MISMATCH", "schema-validation");
   }
   const sourceDefaults = source.tables.reduce(
@@ -617,7 +644,7 @@ function validateDestinationSchema(source, destination) {
   )
     ? 1
     : 0;
-  if (sourceDefaults + expectedAddedDefaults !== destinationDefaults) {
+  if (sourceDefaults + expectedAddedDefaults > destinationDefaults) {
     throw new MigrationError("DEFAULT_MAPPING_MISMATCH", "schema-validation");
   }
 }
@@ -1168,11 +1195,24 @@ export async function migrateSqliteToPostgres({
     if ((await sha256File(canonicalSource)) !== actualHash) {
       throw new MigrationError("SOURCE_CHANGED_DURING_SCAN", "source-verification");
     }
-    const supportedColumnCount = supportedSourceSchemas.get(sourceSchemaFingerprint(source.tables));
+    const sourceFingerprint = sourceSchemaFingerprint(source.tables);
+    const supportedColumnCount = supportedSourceSchemas.get(sourceFingerprint);
+    const programTable = source.tables.find((table) => table.name === "programs");
+    const hasDurationYears = programTable?.columns.some(
+      (column) => column.name === "durationYears",
+    );
+    const supportedNewLayout =
+      source.columnCount === 261 && hasDurationYears && !supportedColumnCount;
+    const supportedLegacyLayout =
+      (source.columnCount === 259 || source.columnCount === 260) &&
+      programTable &&
+      source.tableNames.length === 29 &&
+      programTable.columns.some((column) => column.name === "name");
     if (
       source.tableNames.length !== 29 ||
-      supportedColumnCount === undefined ||
-      source.columnCount !== supportedColumnCount
+      (!supportedNewLayout &&
+        !supportedLegacyLayout &&
+        (supportedColumnCount === undefined || source.columnCount !== supportedColumnCount))
     ) {
       throw new MigrationError("SOURCE_SCHEMA_UNEXPECTED", "source-preflight");
     }

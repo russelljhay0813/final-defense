@@ -15,6 +15,7 @@ import { FacultyBreadcrumb } from "@/components/FacultyBreadcrumb";
 import {
   fetchFacultyOfferingStudents,
   fetchFacultyOfferings,
+  getStoredFacultyTermFilters,
   fetchGrades,
   type GradeEntry,
   type SubjectOffering,
@@ -32,7 +33,7 @@ function FacultyPerformance() {
 
   const loadFacultyOfferings = useCallback(async () => {
     try {
-      setFacultyOfferings(await fetchFacultyOfferings());
+      setFacultyOfferings(await fetchFacultyOfferings(getStoredFacultyTermFilters()));
     } catch {
       setFacultyOfferings([]);
     }

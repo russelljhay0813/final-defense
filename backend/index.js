@@ -17,6 +17,13 @@ import { buildAttendanceRecordPayload } from "./attendance/record.js";
 import { buildGradeFinalizationQuery } from "./grades/finalization.js";
 import { registerFacultyEvaluationRoutes } from "./faculty-evaluations.js";
 import { AnalyticsFilterError, buildAnalytics } from "./analytics.js";
+import {
+  getGradeRemark,
+  getProgramDurationYears,
+  getValidYearLevels,
+  isValidYearLevel,
+  PASSING_THRESHOLD,
+} from "./academic-rules.js";
 
 const app = express();
 const PORT = Number(process.env.PORT || 4000);
@@ -65,11 +72,14 @@ async function autoEnrollStudent(studentId, registration) {
 
   const program = await get(
     db,
-    "SELECT id, name FROM programs WHERE name = ? AND status = 'active'",
+    "SELECT id, name, durationYears FROM programs WHERE name = ? AND status = 'active'",
     [registration.program],
   );
   if (!program) {
     throw new Error("Program not found for enrollment");
+  }
+  if (!isValidYearLevel(program.name, registration.yearLevel)) {
+    throw new Error(`${program.name} accepts only: ${getValidYearLevels(program.name).join(", ")}`);
   }
 
   const academicYear = await get(db, "SELECT id, code FROM academicYears WHERE code = ?", [
@@ -817,7 +827,8 @@ function resolveAttendanceConflict(
 ) {
   if (!existing) return null;
   const parsedBase = baseUpdatedAt == null ? null : Number(baseUpdatedAt);
-  const sameAttendance = existing.status === incomingStatus &&
+  const sameAttendance =
+    existing.status === incomingStatus &&
     String(existing.time ?? "") === String(incomingTime ?? "");
   if (
     parsedBase != null &&
@@ -1351,6 +1362,18 @@ app.get("/api/subject-offerings/:id", async (req, res) => {
 });
 
 app.get("/api/faculty/offerings", requireJwtRole("faculty"), async (req, res) => {
+  const academicYear = req.query.academicYear ? String(req.query.academicYear) : null;
+  const semester = req.query.semester ? String(req.query.semester) : null;
+  let termWhere = "";
+  const params = [req.userContext.userId];
+  if (academicYear) {
+    termWhere += " AND a.code = ?";
+    params.push(academicYear);
+  }
+  if (semester) {
+    termWhere += " AND sem.name = ?";
+    params.push(semester);
+  }
   const rows = await all(
     db,
     `SELECT
@@ -1370,9 +1393,9 @@ app.get("/api/faculty/offerings", requireJwtRole("faculty"), async (req, res) =>
      JOIN programs p ON p.id = sec.programId
      JOIN faculty f ON f.id = o.facultyId
      JOIN users u ON u.id = f.userId
-     WHERE f.userId = ?
+     WHERE f.userId = ?${termWhere}
      ORDER BY a.code DESC, sem.sequence, sec.name, s.code`,
-    [req.userContext.userId],
+    params,
   );
   res.json(rows);
 });
@@ -1609,7 +1632,8 @@ app.post("/api/sections", requireRole("admin", "registrar"), async (req, res) =>
 app.get(
   "/api/students/eligible-for-reenrollment",
   requireJwtRole("admin", "registrar"),
-  async (_req, res) => {
+  async (req, res) => {
+    const includeManualReview = req.query.includeAll === "true";
     const rows = await all(
       db,
       `SELECT DISTINCT s.id, s.studentId, s.firstName, s.middleName, s.suffix, s.lastName
@@ -1621,11 +1645,92 @@ app.get(
     const students = await Promise.all(
       rows.map(async (student) => {
         const context = await getStudentCurrentContext(student.id);
-        if (!(await hasFinalizedGradesForCurrentTerm(student.id, context))) return null;
-        return { ...student, ...context };
+        if (!context) {
+          return {
+            ...student,
+            eligibilityStatus: "ineligible",
+            eligibilityReason: "No active enrollment context",
+            canProcess: false,
+          };
+        }
+        const finalized = await hasFinalizedGradesForCurrentTerm(student.id, context);
+        if (!finalized) {
+          return {
+            ...student,
+            ...context,
+            eligibilityStatus: "manual_review",
+            eligibilityReason:
+              "One or more current-term enrollments have missing or unfinalized grades.",
+            canProcess: false,
+          };
+        }
+        const inferred = inferReenrollmentTarget(
+          {
+            academicYear: context.academicYear,
+            yearLevel: context.yearLevel,
+            semester: context.semester,
+          },
+          new Date().getFullYear(),
+          context.program,
+        );
+        const year = await get(db, "SELECT id FROM academicYears WHERE code = ?", [
+          inferred.academicYear,
+        ]);
+        const semester = year
+          ? await get(db, "SELECT id FROM semesters WHERE academicYearId = ? AND sequence = ?", [
+              year.id,
+              getSemesterSequence(inferred.semester),
+            ])
+          : null;
+        if (!year || !semester) {
+          return {
+            ...student,
+            ...context,
+            target: inferred,
+            eligibilityStatus: "manual_review",
+            eligibilityReason: "The inferred target academic term is not configured.",
+            canProcess: false,
+          };
+        }
+        const duplicate = await get(
+          db,
+          `SELECT COUNT(*) AS count
+           FROM enrollments e
+           JOIN subjectOfferings o ON o.id = e.subjectOfferingId
+           JOIN sections sec ON sec.id = o.sectionId
+           JOIN programs p ON p.id = sec.programId
+           WHERE e.studentId = ? AND e.status = 'enrolled'
+             AND o.academicYearId = ? AND o.semesterId = ?`,
+          [student.id, year.id, semester.id],
+        );
+        if (Number(duplicate?.count || 0) > 0) {
+          return {
+            ...student,
+            ...context,
+            target: inferred,
+            eligibilityStatus: "processed",
+            eligibilityReason: "The student already has active enrollment in the target term.",
+            canProcess: false,
+          };
+        }
+        return {
+          ...student,
+          ...context,
+          target: inferred,
+          eligibilityStatus: "eligible",
+          eligibilityReason: "Applicable documented eligibility checks passed.",
+          canProcess: true,
+        };
       }),
     );
-    res.json(students.filter(Boolean));
+    res.json(
+      includeManualReview
+        ? students
+        : students.filter(
+            (student) =>
+              student.eligibilityStatus === "eligible" || student.eligibilityStatus === "processed",
+          ),
+    );
   },
 );
 
@@ -3006,6 +3111,86 @@ app.get(
   },
 );
 
+app.get(
+  "/api/cor/:studentId",
+  requireSelfOrRole("studentId", "admin", "registrar"),
+  async (req, res) => {
+    const requestedStudentId = String(req.params.studentId);
+    const student = await get(db, "SELECT * FROM students WHERE studentId = ?", [
+      requestedStudentId,
+    ]);
+    if (!student) return res.status(404).json({ error: "Student not found" });
+
+    const requestedAcademicYearId = req.query.academicYearId
+      ? String(req.query.academicYearId)
+      : null;
+    const requestedSemesterId = req.query.semesterId ? String(req.query.semesterId) : null;
+    let context = await getStudentCurrentContext(student.id);
+
+    if (requestedAcademicYearId || requestedSemesterId) {
+      context = await get(
+        db,
+        `SELECT a.code AS academicYear, a.id AS academicYearId,
+                sem.name AS semester, sem.id AS semesterId,
+                sec.yearLevel, p.name AS program, sec.id AS sectionId, sec.name AS section
+         FROM enrollments e
+         JOIN subjectOfferings o ON o.id = e.subjectOfferingId
+         JOIN academicYears a ON a.id = o.academicYearId
+         JOIN semesters sem ON sem.id = o.semesterId
+         JOIN sections sec ON sec.id = o.sectionId
+         JOIN programs p ON p.id = sec.programId
+         WHERE e.studentId = ? AND e.status = 'enrolled'
+           AND (? IS NULL OR a.id = ?) AND (? IS NULL OR sem.id = ?)
+         ORDER BY a.code DESC, sem.sequence DESC, e.enrolledAt DESC
+         LIMIT 1`,
+        [
+          student.id,
+          requestedAcademicYearId,
+          requestedAcademicYearId,
+          requestedSemesterId,
+          requestedSemesterId,
+        ],
+      );
+    }
+
+    if (!context) {
+      return res.status(404).json({ error: "No active enrollment record found for this student" });
+    }
+
+    const subjects = await all(
+      db,
+      `SELECT sub.code AS subjectCode, sub.title AS subjectTitle, sub.units,
+              o.schedule, o.room,
+              sec.name AS sectionName,
+              u.firstName || ' ' || u.lastName AS facultyName
+       FROM enrollments e
+       JOIN subjectOfferings o ON o.id = e.subjectOfferingId
+       JOIN subjects sub ON sub.id = o.subjectId
+       JOIN sections sec ON sec.id = o.sectionId
+       LEFT JOIN faculty f ON f.id = o.facultyId
+       LEFT JOIN users u ON u.id = f.userId
+       WHERE e.studentId = ? AND e.status = 'enrolled'
+         AND o.academicYearId = ? AND o.semesterId = ?`,
+      [student.id, context.academicYearId, context.semesterId],
+    );
+    const totalUnits = subjects.reduce((sum, subject) => sum + Number(subject.units || 0), 0);
+    res.json({
+      student: {
+        studentId: student.studentId,
+        name: [student.firstName, student.middleName, student.lastName, student.suffix]
+          .filter(Boolean)
+          .join(" "),
+        firstName: student.firstName,
+        middleName: student.middleName,
+        lastName: student.lastName,
+      },
+      academicContext: context,
+      subjects,
+      totalUnits,
+    });
+  },
+);
+
 app.post(
   "/api/enrollments",
   requireRole("admin", "registrar"),
@@ -3015,15 +3200,29 @@ app.post(
     const { studentId, offeringIds } = req.body;
     const studentUuid = await resolveStudentUuid(studentId);
     if (!studentUuid) return res.status(404).json({ error: "Student not found" });
+    const student = await get(db, "SELECT id FROM students WHERE id = ?", [studentUuid]);
+    if (!student) return res.status(404).json({ error: "Student not found" });
 
     // Validate all offerings exist
     const offerings = await all(
       db,
-      `SELECT id FROM subjectOfferings WHERE id IN (${offeringIds.map(() => "?").join(",")})`,
+      `SELECT o.id, sec.programId, sec.yearLevel, p.name AS programName
+       FROM subjectOfferings o
+       JOIN sections sec ON sec.id = o.sectionId
+       JOIN programs p ON p.id = sec.programId
+       WHERE o.id IN (${offeringIds.map(() => "?").join(",")})`,
       offeringIds,
     );
     if (offerings.length !== offeringIds.length) {
       return res.status(400).json({ error: "One or more offering IDs are invalid" });
+    }
+    const invalidOffering = offerings.find(
+      (offering) => !isValidYearLevel(offering.programName, offering.yearLevel),
+    );
+    if (invalidOffering) {
+      return res.status(400).json({
+        error: `${invalidOffering.programName} does not permit fourth-year enrollments`,
+      });
     }
 
     const created = [];
@@ -3142,7 +3341,12 @@ app.get(
      ORDER BY g.submittedAt DESC`,
       params,
     );
-    res.json(paginateResults(rows, req.query.page, req.query.limit));
+    const enrichedRows = rows.map((row) => ({
+      ...row,
+      remarks: row.remarks || getGradeRemark(row.grade),
+      passingThreshold: PASSING_THRESHOLD,
+    }));
+    res.json(paginateResults(enrichedRows, req.query.page, req.query.limit));
   },
 );
 
@@ -3160,6 +3364,11 @@ app.post("/api/grades", requireRole("admin", "faculty"), async (req, res) => {
   } = req.body;
   if (!studentId || !subjectOfferingId || grade === undefined) {
     return res.status(400).json({ error: "studentId, subjectOfferingId, and grade are required" });
+  }
+  if (grade === null || grade === "") {
+    return res
+      .status(400)
+      .json({ error: "Missing grades must be represented by omission, not zero" });
   }
   if (!Number.isFinite(Number(grade)) || Number(grade) < 0 || Number(grade) > 100) {
     return res.status(400).json({ error: "grade must be a percentage between 0 and 100" });
@@ -3574,6 +3783,18 @@ app.post("/api/attendance/bulk", requireJwtRole("admin", "faculty"), async (req,
 // FACULTY ENDPOINTS (adapted)
 // ---------------------------------------------------------------------
 app.get("/api/faculty/subjects", requireJwtRole("admin", "faculty"), async (req, res) => {
+  const academicYear = req.query.academicYear ? String(req.query.academicYear) : null;
+  const semester = req.query.semester ? String(req.query.semester) : null;
+  let termWhere = "";
+  const params = [req.userContext.userId, req.userContext.userId];
+  if (academicYear) {
+    termWhere += " AND a.code = ?";
+    params.push(academicYear);
+  }
+  if (semester) {
+    termWhere += " AND sem.name = ?";
+    params.push(semester);
+  }
   const rows = await all(
     db,
     `SELECT o.*, s.code, s.title, s.units,
@@ -3583,9 +3804,9 @@ app.get("/api/faculty/subjects", requireJwtRole("admin", "faculty"), async (req,
      JOIN academicYears a ON a.id = o.academicYearId
      JOIN semesters sem ON sem.id = o.semesterId
      JOIN sections sec ON sec.id = o.sectionId
-    WHERE o.facultyId = (SELECT id FROM faculty WHERE id = ? OR userId = ?)
+    WHERE o.facultyId = (SELECT id FROM faculty WHERE id = ? OR userId = ?)${termWhere}
      ORDER BY a.code DESC, sem.sequence, sec.name, s.code`,
-    [req.userContext.userId, req.userContext.userId],
+    params,
   );
   res.json(rows);
 });
@@ -3615,11 +3836,228 @@ app.get(
 );
 
 // ---------------------------------------------------------------------
+// STUDENT REQUEST FORMS
+// ---------------------------------------------------------------------
+app.get(
+  "/api/student-request-types",
+  requireRole("student", "admin", "registrar"),
+  async (_req, res) => {
+    const rows = await all(
+      db,
+      "SELECT id, code, name, description FROM studentRequestTypes WHERE status = 'active' ORDER BY name",
+    );
+    res.json(rows);
+  },
+);
+
+app.post("/api/student-requests", requireRole("student"), async (req, res) => {
+  const identity = req.userContext;
+  let student = await get(db, "SELECT * FROM students WHERE id = ?", [identity.userId]);
+  if (!student)
+    student = await get(db, "SELECT * FROM students WHERE userId = ?", [identity.userId]);
+  if (!student || (identity.studentId && student.studentId !== identity.studentId)) {
+    return res.status(403).json({ error: "Student account not found" });
+  }
+  const { requestTypeId, purpose, details } = req.body || {};
+  if (!requestTypeId || !String(requestTypeId).trim()) {
+    return res.status(400).json({ error: "Request type is required" });
+  }
+  const requestType = await get(
+    db,
+    "SELECT id FROM studentRequestTypes WHERE id = ? AND status = 'active'",
+    [requestTypeId],
+  );
+  if (!requestType) return res.status(404).json({ error: "Request type not found" });
+
+  const duplicate = await get(
+    db,
+    `SELECT id FROM studentRequests
+       WHERE studentId = ? AND requestTypeId = ? AND status IN ('pending', 'under_review')`,
+    [student.id, requestTypeId],
+  );
+  if (duplicate) {
+    return res.status(409).json({ error: "A pending request of this type already exists" });
+  }
+
+  const id = crypto.randomUUID();
+  const now = Date.now();
+  await withTransaction(db, async () => {
+    await run(
+      db,
+      `INSERT INTO studentRequests
+         (id, studentId, requestTypeId, details, purpose, status, submittedAt, updatedAt)
+         VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)`,
+      [
+        id,
+        student.id,
+        requestTypeId,
+        details ? String(details).trim() : null,
+        purpose ? String(purpose).trim() : null,
+        now,
+        now,
+      ],
+    );
+    await run(
+      db,
+      `INSERT INTO studentRequestHistory
+         (id, requestId, status, remarks, changedBy, changedAt)
+         VALUES (?, ?, 'pending', 'Submitted', ?, ?)`,
+      [crypto.randomUUID(), id, identity.userId, now],
+    );
+  });
+  const created = await get(
+    db,
+    `SELECT r.*, rt.code AS requestTypeCode, rt.name AS requestTypeName
+       FROM studentRequests r
+       JOIN studentRequestTypes rt ON rt.id = r.requestTypeId
+       WHERE r.id = ?`,
+    [id],
+  );
+  res.status(201).json(created);
+});
+
+app.get("/api/student-requests", requireRole("student", "admin", "registrar"), async (req, res) => {
+  let studentUuid = null;
+  if (req.userContext.role === "student") {
+    let student = await get(db, "SELECT * FROM students WHERE id = ?", [req.userContext.userId]);
+    if (!student) {
+      student = await get(db, "SELECT * FROM students WHERE userId = ?", [req.userContext.userId]);
+    }
+    if (!student) return res.status(403).json({ error: "Student account not found" });
+    studentUuid = student.id;
+  } else if (req.query.studentId) {
+    studentUuid = await resolveStudentUuid(String(req.query.studentId));
+    if (!studentUuid) return res.status(404).json({ error: "Student not found" });
+  }
+
+  const status = req.query.status ? String(req.query.status) : null;
+  const requestTypeId = req.query.requestTypeId ? String(req.query.requestTypeId) : null;
+  const search = req.query.search ? String(req.query.search).trim().toLowerCase() : null;
+  let where = "1=1";
+  const params = [];
+  if (studentUuid) {
+    where += " AND r.studentId = ?";
+    params.push(studentUuid);
+  }
+  if (status) {
+    where += " AND r.status = ?";
+    params.push(status);
+  }
+  if (requestTypeId) {
+    where += " AND r.requestTypeId = ?";
+    params.push(requestTypeId);
+  }
+  if (search) {
+    where +=
+      " AND (LOWER(s.studentId) LIKE ? OR LOWER(s.firstName) LIKE ? OR LOWER(s.lastName) LIKE ? OR LOWER(rt.name) LIKE ?)";
+    params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
+  }
+
+  const rows = await all(
+    db,
+    `SELECT r.*, rt.code AS requestTypeCode, rt.name AS requestTypeName,
+              s.studentId AS studentNumber, s.firstName, s.middleName, s.lastName
+       FROM studentRequests r
+       JOIN studentRequestTypes rt ON rt.id = r.requestTypeId
+       JOIN students s ON s.id = r.studentId
+       WHERE ${where}
+       ORDER BY r.submittedAt DESC`,
+    params,
+  );
+  res.json(rows);
+});
+
+app.get(
+  "/api/student-requests/:id",
+  requireRole("student", "admin", "registrar"),
+  async (req, res) => {
+    const request = await get(
+      db,
+      `SELECT r.*, rt.code AS requestTypeCode, rt.name AS requestTypeName,
+              s.studentId AS studentNumber, s.firstName, s.middleName, s.lastName
+       FROM studentRequests r
+       JOIN studentRequestTypes rt ON rt.id = r.requestTypeId
+       JOIN students s ON s.id = r.studentId
+       WHERE r.id = ?`,
+      [req.params.id],
+    );
+    if (!request) return res.status(404).json({ error: "Request not found" });
+    if (req.userContext.role === "student") {
+      let student = await get(db, "SELECT * FROM students WHERE id = ?", [req.userContext.userId]);
+      if (!student)
+        student = await get(db, "SELECT * FROM students WHERE userId = ?", [
+          req.userContext.userId,
+        ]);
+      if (!student || request.studentId !== student.id) {
+        return res.status(403).json({ error: "Forbidden" });
+      }
+    }
+    const history = await all(
+      db,
+      `SELECT h.*, u.firstName || ' ' || u.lastName AS changedByName
+       FROM studentRequestHistory h
+       LEFT JOIN users u ON u.id = h.changedBy
+       WHERE h.requestId = ? ORDER BY h.changedAt ASC`,
+      [req.params.id],
+    );
+    res.json({ ...request, history });
+  },
+);
+
+app.put("/api/student-requests/:id/status", requireRole("admin", "registrar"), async (req, res) => {
+  const { status, remarks } = req.body || {};
+  const allowedStatuses = ["pending", "under_review", "approved", "rejected", "completed"];
+  if (!allowedStatuses.includes(status))
+    return res.status(400).json({ error: "Invalid request status" });
+  if ((status === "rejected" || status === "under_review") && !String(remarks || "").trim()) {
+    return res.status(400).json({ error: "Remarks are required for this status" });
+  }
+  const request = await get(db, "SELECT * FROM studentRequests WHERE id = ?", [req.params.id]);
+  if (!request) return res.status(404).json({ error: "Request not found" });
+  const now = Date.now();
+  await withTransaction(db, async () => {
+    await run(
+      db,
+      `UPDATE studentRequests
+         SET status = ?, remarks = ?, updatedAt = ?, reviewedAt = ?, reviewedBy = ?
+         WHERE id = ?`,
+      [
+        status,
+        remarks ? String(remarks).trim() : null,
+        now,
+        now,
+        req.userContext.userId,
+        req.params.id,
+      ],
+    );
+    await run(
+      db,
+      `INSERT INTO studentRequestHistory
+         (id, requestId, status, remarks, changedBy, changedAt)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      [
+        crypto.randomUUID(),
+        req.params.id,
+        status,
+        remarks ? String(remarks).trim() : null,
+        req.userContext.userId,
+        now,
+      ],
+    );
+  });
+  const updated = await get(db, "SELECT * FROM studentRequests WHERE id = ?", [req.params.id]);
+  res.json(updated);
+});
+
+// ---------------------------------------------------------------------
 // CURRICULUM (adapted to use subjectId)
 // ---------------------------------------------------------------------
 app.get("/api/curriculum", async (req, res) => {
   const programId = req.query.programId ? String(req.query.programId) : null;
   const programName = req.query.program ? String(req.query.program) : null;
+  const yearLevel = req.query.yearLevel ? String(req.query.yearLevel) : null;
+  const semester = req.query.semester ? String(req.query.semester) : null;
+  const search = req.query.search ? String(req.query.search).trim().toLowerCase() : null;
   let where = "1=1";
   const params = [];
   if (programId) {
@@ -3628,6 +4066,18 @@ app.get("/api/curriculum", async (req, res) => {
   } else if (programName) {
     where += " AND p.name = ?";
     params.push(programName);
+  }
+  if (yearLevel) {
+    where += " AND c.yearLevel = ?";
+    params.push(yearLevel);
+  }
+  if (semester) {
+    where += " AND c.semester = ?";
+    params.push(semester);
+  }
+  if (search) {
+    where += " AND (LOWER(s.code) LIKE ? OR LOWER(s.title) LIKE ?)";
+    params.push(`%${search}%`, `%${search}%`);
   }
   const rows = await all(
     db,
@@ -3655,6 +4105,24 @@ app.post(
   }),
   async (req, res) => {
     const { programId, yearLevel, semester, subjectId } = req.body;
+    const program = await get(db, "SELECT id, name FROM programs WHERE id = ?", [programId]);
+    if (!program) return res.status(404).json({ error: "Program not found" });
+    if (!isValidYearLevel(program.name, yearLevel)) {
+      return res.status(400).json({
+        error: `${program.name} accepts only: ${getValidYearLevels(program.name).join(", ")}`,
+      });
+    }
+    const semesterRecord = await get(
+      db,
+      "SELECT id FROM semesters WHERE name = ? OR code = ? LIMIT 1",
+      [semester, semester],
+    );
+    const validSemester =
+      semesterRecord ||
+      ["1st Semester", "2nd Semester", "Summer", "First Semester", "Second Semester"].includes(
+        semester,
+      );
+    if (!validSemester) return res.status(400).json({ error: "Invalid semester value" });
     // Check that subject exists
     const subject = await get(db, "SELECT id FROM subjects WHERE id = ?", [subjectId]);
     if (!subject) return res.status(404).json({ error: "Subject not found" });
@@ -3692,6 +4160,77 @@ app.post(
   },
 );
 
+app.put(
+  "/api/curriculum/:id",
+  requireRole("admin", "registrar"),
+  validateBody({
+    programId: { required: true },
+    yearLevel: { required: true },
+    semester: { required: true },
+    subjectId: { required: true },
+  }),
+  async (req, res) => {
+    const current = await get(db, "SELECT * FROM curriculum WHERE id = ?", [req.params.id]);
+    if (!current) return res.status(404).json({ error: "Curriculum entry not found" });
+
+    const { programId, yearLevel, semester, subjectId } = req.body;
+    const program = await get(db, "SELECT id, name FROM programs WHERE id = ?", [programId]);
+    if (!program) return res.status(404).json({ error: "Program not found" });
+    if (!isValidYearLevel(program.name, yearLevel)) {
+      return res.status(400).json({
+        error: `${program.name} accepts only: ${getValidYearLevels(program.name).join(", ")}`,
+      });
+    }
+    const semesterRecord = await get(
+      db,
+      "SELECT id FROM semesters WHERE name = ? OR code = ? LIMIT 1",
+      [semester, semester],
+    );
+    if (
+      !semesterRecord &&
+      !["1st Semester", "2nd Semester", "Summer", "First Semester", "Second Semester"].includes(
+        semester,
+      )
+    ) {
+      return res.status(400).json({ error: "Invalid semester value" });
+    }
+    const subject = await get(db, "SELECT id FROM subjects WHERE id = ?", [subjectId]);
+    if (!subject) return res.status(404).json({ error: "Subject not found" });
+
+    const duplicate = await get(
+      db,
+      `SELECT id FROM curriculum
+       WHERE programId = ? AND yearLevel = ? AND semester = ? AND subjectId = ? AND id != ?`,
+      [programId, yearLevel, semester, subjectId, req.params.id],
+    );
+    if (duplicate) return res.status(400).json({ error: "Subject already in curriculum" });
+
+    await run(
+      db,
+      `UPDATE curriculum SET programId = ?, yearLevel = ?, semester = ?, subjectId = ? WHERE id = ?`,
+      [programId, yearLevel, semester, subjectId, req.params.id],
+    );
+    const updated = await get(
+      db,
+      `SELECT c.*, s.code AS subjectCode, s.title AS subjectTitle, s.units,
+              p.name AS programName
+       FROM curriculum c
+       JOIN subjects s ON s.id = c.subjectId
+       JOIN programs p ON p.id = c.programId
+       WHERE c.id = ?`,
+      [req.params.id],
+    );
+    await createActivityLog(
+      req.userContext?.userId || "system",
+      req.userContext?.role || "system",
+      "Updated curriculum entry",
+      `id=${req.params.id}`,
+      req.userContext?.role || "system",
+    );
+    res.json(updated);
+  },
+);
+
 app.delete("/api/curriculum/:id", requireRole("admin", "registrar"), async (req, res) => {
   await run(db, "DELETE FROM curriculum WHERE id = ?", [req.params.id]);
   await createActivityLog(
@@ -3707,11 +4246,265 @@ app.delete("/api/curriculum/:id", requireRole("admin", "registrar"), async (req,
 // ---------------------------------------------------------------------
 // STUDENT ELIGIBILITY / RE-ENROLLMENT
 // ---------------------------------------------------------------------
+app.get(
+  "/api/students/:studentId/reenrollment-offerings",
+  requireSelfOrRole("studentId", "admin", "registrar"),
+  async (req, res) => {
+    const student = await get(db, "SELECT id, studentId FROM students WHERE studentId = ?", [
+      req.params.studentId,
+    ]);
+    if (!student) return res.status(404).json({ error: "Student not found" });
+    const current = await getStudentCurrentContext(student.id);
+    if (!current) {
+      return res.status(400).json({ error: "Student has no active enrollment context" });
+    }
+    if (!(await hasFinalizedGradesForCurrentTerm(student.id, current))) {
+      return res.status(409).json({
+        error: "All current-term enrollments must have finalized grades before re-enrollment.",
+      });
+    }
+    const inferred = inferReenrollmentTarget(
+      {
+        academicYear: current.academicYear,
+        yearLevel: current.yearLevel,
+        semester: current.semester,
+      },
+      new Date().getFullYear(),
+      current.program,
+    );
+    const ay = await get(db, "SELECT id FROM academicYears WHERE code = ?", [
+      inferred.academicYear,
+    ]);
+    const sequence = getSemesterSequence(inferred.semester);
+    const semester = ay
+      ? await get(db, "SELECT id FROM semesters WHERE academicYearId = ? AND sequence = ?", [
+          ay.id,
+          sequence,
+        ])
+      : null;
+    if (!ay || !semester) {
+      return res.status(400).json({ error: "Target academic term is not configured" });
+    }
+    const programs = await all(db, "SELECT id, name FROM programs");
+    const programId = resolveProgramIdForStudent(current.program, programs);
+    const curriculumSubjects = await all(
+      db,
+      `SELECT c.subjectId
+       FROM curriculum c
+       JOIN subjects s ON s.id = c.subjectId
+       WHERE c.programId = ? AND c.yearLevel = ? AND c.semester = ?`,
+      [programId, inferred.yearLevel, inferred.semester],
+    );
+    const subjectIds = curriculumSubjects.map((item) => item.subjectId);
+    if (subjectIds.length === 0) {
+      return res.json({ target: inferred, offerings: [], totalUnits: 0 });
+    }
+    const placeholders = subjectIds.map(() => "?").join(",");
+    const offerings = await all(
+      db,
+      `SELECT o.id, s.code AS subjectCode, s.title AS subjectTitle, s.units,
+              o.schedule, o.room, o.status,
+              a.code AS academicYear, sem.name AS semester,
+              sec.name AS sectionName,
+              u.firstName || ' ' || u.lastName AS facultyName,
+              EXISTS (
+                SELECT 1 FROM enrollments e
+                WHERE e.studentId = ? AND e.subjectOfferingId = o.id
+                  AND e.status = 'enrolled'
+              ) AS alreadyEnrolled
+       FROM subjectOfferings o
+       JOIN subjects s ON s.id = o.subjectId
+       JOIN academicYears a ON a.id = o.academicYearId
+       JOIN semesters sem ON sem.id = o.semesterId
+       JOIN sections sec ON sec.id = o.sectionId
+       LEFT JOIN faculty f ON f.id = o.facultyId
+       LEFT JOIN users u ON u.id = f.userId
+       WHERE o.subjectId IN (${placeholders})
+         AND o.academicYearId = ? AND o.semesterId = ?
+         AND o.status = 'active'
+       ORDER BY s.code, sec.name`,
+      [student.id, ...subjectIds, ay.id, semester.id],
+    );
+    res.json({ target: inferred, offerings });
+  },
+);
+
+app.post("/api/students/reenroll/bulk", requireRole("admin", "registrar"), async (req, res) => {
+  const studentIds = Array.isArray(req.body?.studentIds)
+    ? [...new Set(req.body.studentIds.map((value) => String(value)).filter(Boolean))]
+    : [];
+  if (studentIds.length === 0) {
+    return res.status(400).json({ error: "studentIds must contain at least one student" });
+  }
+  const successful = [];
+  const skipped = [];
+  const rejected = [];
+  const failed = [];
+
+  for (const studentId of studentIds) {
+    try {
+      const student = await get(db, "SELECT id, studentId FROM students WHERE studentId = ?", [
+        studentId,
+      ]);
+      if (!student) {
+        rejected.push({ studentId, message: "Student not found" });
+        continue;
+      }
+      const current = await getStudentCurrentContext(student.id);
+      if (!current) {
+        rejected.push({ studentId, message: "No active enrollment context" });
+        continue;
+      }
+      if (!(await hasFinalizedGradesForCurrentTerm(student.id, current))) {
+        rejected.push({
+          studentId,
+          message: "Missing or unfinalized current-term grades",
+        });
+        continue;
+      }
+      const target = inferReenrollmentTarget(
+        {
+          academicYear: current.academicYear,
+          yearLevel: current.yearLevel,
+          semester: current.semester,
+        },
+        new Date().getFullYear(),
+        current.program,
+      );
+      const programs = await all(db, "SELECT id, name FROM programs");
+      const programId = resolveProgramIdForStudent(current.program, programs);
+      const ay = await get(db, "SELECT id FROM academicYears WHERE code = ?", [
+        target.academicYear,
+      ]);
+      const semester = ay
+        ? await get(db, "SELECT id FROM semesters WHERE academicYearId = ? AND sequence = ?", [
+            ay.id,
+            getSemesterSequence(target.semester),
+          ])
+        : null;
+      if (!programId || !ay || !semester) {
+        rejected.push({ studentId, message: "Target academic term or program is invalid" });
+        continue;
+      }
+      const existingCount = await get(
+        db,
+        `SELECT COUNT(*) AS count
+           FROM enrollments e
+           JOIN subjectOfferings o ON o.id = e.subjectOfferingId
+           JOIN sections sec ON sec.id = o.sectionId
+           WHERE e.studentId = ? AND e.status = 'enrolled'
+             AND o.academicYearId = ? AND o.semesterId = ?
+             AND sec.programId = ?`,
+        [student.id, ay.id, semester.id, programId],
+      );
+      if (Number(existingCount?.count || 0) > 0) {
+        skipped.push({ studentId, message: "Already processed for the target term" });
+        continue;
+      }
+      const curriculumSubjects = await all(
+        db,
+        "SELECT subjectId FROM curriculum WHERE programId = ? AND yearLevel = ? AND semester = ?",
+        [programId, target.yearLevel, target.semester],
+      );
+      if (curriculumSubjects.length === 0) {
+        rejected.push({ studentId, message: "No curriculum exists for the target term" });
+        continue;
+      }
+      await withTransaction(db, async () => {
+        let section = await get(
+          db,
+          "SELECT id FROM sections WHERE programId = ? AND yearLevel = ? AND semesterId = ? AND academicYearId = ?",
+          [programId, target.yearLevel, semester.id, ay.id],
+        );
+        if (!section) {
+          const sectionId = crypto.randomUUID();
+          await run(
+            db,
+            `INSERT INTO sections
+               (id, code, name, programId, yearLevel, semesterId, academicYearId, status, createdAt)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
+            [
+              sectionId,
+              `Bulk-${studentId}-${target.yearLevel.replace(/\D/g, "")}-${ay.code}`,
+              `${target.yearLevel} ${target.semester}`,
+              programId,
+              target.yearLevel,
+              semester.id,
+              ay.id,
+              Date.now(),
+            ],
+          );
+          section = { id: sectionId };
+        }
+        let created = 0;
+        for (const curriculumSubject of curriculumSubjects) {
+          let offering = await get(
+            db,
+            `SELECT id FROM subjectOfferings
+               WHERE subjectId = ? AND sectionId = ? AND academicYearId = ? AND semesterId = ?
+                 AND status = 'active'`,
+            [curriculumSubject.subjectId, section.id, ay.id, semester.id],
+          );
+          if (!offering) {
+            const offeringId = crypto.randomUUID();
+            await run(
+              db,
+              `INSERT INTO subjectOfferings
+                 (id, subjectId, academicYearId, semesterId, sectionId, schedule, room, status, createdAt)
+                 VALUES (?, ?, ?, ?, ?, 'TBA', 'TBA', 'active', ?)`,
+              [offeringId, curriculumSubject.subjectId, ay.id, semester.id, section.id, Date.now()],
+            );
+            offering = { id: offeringId };
+          }
+          const existing = await get(
+            db,
+            "SELECT id FROM enrollments WHERE studentId = ? AND subjectOfferingId = ?",
+            [student.id, offering.id],
+          );
+          if (!existing) {
+            await run(
+              db,
+              `INSERT INTO enrollments (id, studentId, subjectOfferingId, status, enrolledAt)
+                 VALUES (?, ?, ?, 'enrolled', ?)`,
+              [crypto.randomUUID(), student.id, offering.id, Date.now()],
+            );
+            created += 1;
+          }
+        }
+        await createNotificationRecord(
+          student.id,
+          "schedule",
+          "Re-enrollment Approved",
+          `You have been re-enrolled for ${target.academicYear} - ${target.semester}.`,
+          student.id,
+        );
+        await createActivityLog(
+          req.userContext.userId,
+          req.userContext.role,
+          "Bulk approved student re-enrollment",
+          `${studentId} -> ${target.academicYear} / ${target.semester}; enrollments=${created}`,
+          req.userContext.role,
+        );
+      });
+      successful.push({ studentId, target });
+    } catch (error) {
+      failed.push({
+        studentId,
+        message: error instanceof Error ? error.message : "Unexpected bulk approval failure",
+      });
+    }
+  }
+  res.json({ successful, rejected, skipped, failed });
+});
+
 app.post(
   "/api/students/:studentId/reenroll",
   requireRole("admin", "registrar"),
   async (req, res) => {
     const { studentId } = req.params;
+    const requestedOfferingIds = Array.isArray(req.body?.offeringIds)
+      ? [...new Set(req.body.offeringIds.map((value) => String(value)).filter(Boolean))]
+      : null;
     const student = await get(db, "SELECT id, studentId FROM students WHERE studentId = ?", [
       studentId,
     ]);
@@ -3733,8 +4526,10 @@ app.post(
         academicYear: current.academicYear || `${currentYear}-${currentYear + 1}`,
         yearLevel: current.yearLevel,
         semester: current.semester,
+        programName: current.programName,
       },
       currentYear,
+      current.programName,
     );
 
     const target = {
@@ -3761,6 +4556,12 @@ app.post(
       [semesterSequence, ay.id],
     );
     if (!sem) return res.status(400).json({ error: "Semester not found" });
+    const program = await get(db, "SELECT name FROM programs WHERE id = ?", [programId]);
+    if (!isValidYearLevel(program?.name, target.yearLevel)) {
+      return res.status(400).json({
+        error: `${program?.name || "Program"} does not permit the target year level`,
+      });
+    }
 
     const curriculumSubjects = await all(
       db,
@@ -3769,6 +4570,50 @@ app.post(
     );
     if (curriculumSubjects.length === 0) {
       return res.status(400).json({ error: "No curriculum found for this year/semester" });
+    }
+    let selectedOfferingIds = null;
+    if (requestedOfferingIds) {
+      if (requestedOfferingIds.length === 0) {
+        return res.status(400).json({ error: "At least one subject offering must be selected" });
+      }
+      const placeholders = requestedOfferingIds.map(() => "?").join(",");
+      const validOfferings = await all(
+        db,
+        `SELECT o.id, o.status, o.subjectId, o.academicYearId, o.semesterId,
+                sec.programId
+         FROM subjectOfferings o
+         JOIN sections sec ON sec.id = o.sectionId
+         WHERE o.id IN (${placeholders})`,
+        requestedOfferingIds,
+      );
+      if (validOfferings.length !== requestedOfferingIds.length) {
+        return res.status(400).json({ error: "One or more subject offerings are invalid" });
+      }
+      const invalidOffering = validOfferings.find(
+        (offering) =>
+          offering.status !== "active" ||
+          offering.academicYearId !== ay.id ||
+          offering.semesterId !== sem.id ||
+          offering.programId !== programId ||
+          !curriculumSubjects.some((subject) => subject.subjectId === offering.subjectId),
+      );
+      if (invalidOffering) {
+        return res.status(400).json({
+          error:
+            "Selected offering is inactive, outside the target term, or outside the student's curriculum",
+        });
+      }
+      for (const offering of validOfferings) {
+        const duplicate = await get(
+          db,
+          "SELECT id FROM enrollments WHERE studentId = ? AND subjectOfferingId = ?",
+          [student.id, offering.id],
+        );
+        if (duplicate) {
+          return res.status(409).json({ error: "Duplicate enrollment for a selected offering" });
+        }
+      }
+      selectedOfferingIds = requestedOfferingIds;
     }
 
     let enrollmentsCreated = 0;
@@ -3823,9 +4668,9 @@ app.post(
         }
       }
 
-      const offeringIds = curriculumSubjects.map((subject) =>
-        offeringsBySubject.get(subject.subjectId),
-      );
+      const offeringIds =
+        selectedOfferingIds ||
+        curriculumSubjects.map((subject) => offeringsBySubject.get(subject.subjectId));
       if (offeringIds.length === 0 || offeringIds.some((offeringId) => !offeringId)) {
         throw new Error("No subject offerings available for re-enrollment");
       }
@@ -3878,7 +4723,7 @@ app.get("/api/programs", async (_req, res) => {
 app.get("/api/programs/detailed", async (_req, res) => {
   const rows = await all(
     db,
-    "SELECT id, name, description, status, createdAt FROM programs ORDER BY name",
+    "SELECT id, name, description, durationYears, status, createdAt FROM programs ORDER BY name",
   );
   res.json(rows);
 });
@@ -3893,14 +4738,15 @@ app.post(
     if (existing) return res.status(400).json({ error: "Program already exists" });
     const id = crypto.randomUUID();
     const now = Date.now();
+    const durationYears = getProgramDurationYears(name);
     await run(
       db,
-      `INSERT INTO programs (id, name, description, status, createdAt) VALUES (?, ?, ?, ?, ?)`,
-      [id, name, description || "", "active", now],
+      `INSERT INTO programs (id, name, description, durationYears, status, createdAt) VALUES (?, ?, ?, ?, ?, ?)`,
+      [id, name, description || "", durationYears, "active", now],
     );
     const created = await get(
       db,
-      "SELECT id, name, description, status, createdAt FROM programs WHERE id = ?",
+      "SELECT id, name, description, durationYears, status, createdAt FROM programs WHERE id = ?",
       [id],
     );
     res.status(201).json(created);
@@ -3914,14 +4760,24 @@ app.put("/api/programs/:id", requireRole("admin", "registrar"), async (req, res)
   const name = req.body.name ? String(req.body.name).trim() : existing.name;
   const description =
     req.body.description !== undefined ? String(req.body.description).trim() : existing.description;
-  await run(db, "UPDATE programs SET name = ?, description = ? WHERE id = ?", [
+  const durationYears = getProgramDurationYears(name);
+  await run(db, "UPDATE programs SET name = ?, description = ?, durationYears = ? WHERE id = ?", [
     name,
     description,
+    durationYears,
     id,
   ]);
+  if (durationYears !== null) {
+    await run(
+      db,
+      `DELETE FROM curriculum
+       WHERE programId = ? AND yearLevel = '4th Year'`,
+      [id],
+    );
+  }
   const updated = await get(
     db,
-    "SELECT id, name, description, status, createdAt FROM programs WHERE id = ?",
+    "SELECT id, name, description, durationYears, status, createdAt FROM programs WHERE id = ?",
     [id],
   );
   res.json(updated);
@@ -4449,7 +5305,7 @@ app.get("/api/meta/academic-structure", async (_req, res) => {
   );
   const programs = await all(
     db,
-    "SELECT id, name, description, status FROM programs WHERE status = 'active' ORDER BY name",
+    "SELECT id, name, description, durationYears, status FROM programs WHERE status = 'active' ORDER BY name",
   );
   const currentContext = await getCurrentAcademicContext();
   res.json({
@@ -4720,7 +5576,9 @@ app.get("/api/dashboard/registrar", requireRole("admin", "registrar"), async (re
   const recentActivities = await Promise.all(
     activityRows.map(async (activity) => {
       const description = async () => {
-        const enrollmentMatch = String(activity.details || "").match(/^(.+?)\s*->\s*(\d+)\s+records$/i);
+        const enrollmentMatch = String(activity.details || "").match(
+          /^(.+?)\s*->\s*(\d+)\s+records$/i,
+        );
         if (activity.action === "Created enrollments" && enrollmentMatch) {
           const student = await get(
             db,
@@ -4732,7 +5590,9 @@ app.get("/api/dashboard/registrar", requireRole("admin", "registrar"), async (re
           }
         }
 
-        const recordMatch = String(activity.details || "").match(/^([^/]+?)\s*\/\s*([^/=]+?)(?:\s*\/\s*([^=]+?))?\s*(?:=\s*(.+)|->\s*(.+))?$/);
+        const recordMatch = String(activity.details || "").match(
+          /^([^/]+?)\s*\/\s*([^/=]+?)(?:\s*\/\s*([^=]+?))?\s*(?:=\s*(.+)|->\s*(.+))?$/,
+        );
         if (recordMatch && /grade|attendance/i.test(activity.action)) {
           const studentKey = recordMatch[1].trim();
           const offeringKey = recordMatch[2].trim();
@@ -4761,18 +5621,18 @@ app.get("/api/dashboard/registrar", requireRole("admin", "registrar"), async (re
           }
         }
 
-        const registrationMatch = String(activity.details || "").match(/^(.+?)\s*->\s*(approve|reject)$/i);
-        if (
-          registrationMatch &&
-          /student registration/i.test(activity.action)
-        ) {
+        const registrationMatch = String(activity.details || "").match(
+          /^(.+?)\s*->\s*(approve|reject)$/i,
+        );
+        if (registrationMatch && /student registration/i.test(activity.action)) {
           const student = await get(
             db,
             "SELECT studentId, firstName, lastName FROM students WHERE studentId = ? OR id = ? LIMIT 1",
             [registrationMatch[1].trim(), registrationMatch[1].trim()],
           );
           if (student) {
-            const result = registrationMatch[2].toLowerCase() === "approve" ? "approved" : "rejected";
+            const result =
+              registrationMatch[2].toLowerCase() === "approve" ? "approved" : "rejected";
             return `${student.firstName} ${student.lastName} (${student.studentId}) had their registration ${result}.`;
           }
         }
@@ -4801,8 +5661,7 @@ app.get("/api/dashboard/registrar", requireRole("admin", "registrar"), async (re
         type: activity.action,
         message: await description(),
         actor:
-          [activity.actorFirstName, activity.actorLastName].filter(Boolean).join(" ") ||
-          undefined,
+          [activity.actorFirstName, activity.actorLastName].filter(Boolean).join(" ") || undefined,
         date: Number.isNaN(date.getTime()) ? null : date.toISOString(),
       };
     }),

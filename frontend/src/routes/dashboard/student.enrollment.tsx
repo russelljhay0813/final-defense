@@ -7,8 +7,10 @@ import { useGrades } from "@/lib/grades-store";
 import {
   fetchCurriculum,
   fetchEligibleFacultyEvaluations,
+  fetchReenrollmentOfferings,
   reenrollStudent,
   type EligibleFacultyEvaluation,
+  type ReenrollmentOffering,
 } from "@/lib/api";
 import { StudentBreadcrumb } from "@/components/StudentBreadcrumb";
 import { Fragment, useState, useEffect } from "react";
@@ -35,6 +37,8 @@ function StudentEnrollment() {
   const [curriculumSubjects, setCurriculumSubjects] = useState<
     { code: string; title: string; units: number }[]
   >([]);
+  const [availableOfferings, setAvailableOfferings] = useState<ReenrollmentOffering[]>([]);
+  const [selectedOfferingIds, setSelectedOfferingIds] = useState<Set<string>>(new Set());
   const [evaluationAssignments, setEvaluationAssignments] = useState<EligibleFacultyEvaluation[]>(
     [],
   );
@@ -145,12 +149,34 @@ function StudentEnrollment() {
     loadCurriculum();
   }, [user?.program, nextSemesterInfo]);
 
+  useEffect(() => {
+    if (!showReenrollModal || !user?.studentId) return;
+    fetchReenrollmentOfferings(user.studentId)
+      .then((data) => {
+        setAvailableOfferings(
+          data.offerings.filter(
+            (offering) =>
+              offering.status === "active" &&
+              !(offering.alreadyEnrolled === true || Number(offering.alreadyEnrolled || 0) > 0),
+          ),
+        );
+      })
+      .catch(() => setAvailableOfferings([]));
+  }, [showReenrollModal, user?.studentId]);
+
   const handleReenroll = async () => {
     if (!nextSemesterInfo || !user?.studentId) return;
+    if (availableOfferings.length > 0 && selectedOfferingIds.size === 0) {
+      import("sonner").then(({ toast }) => {
+        toast.error("Select at least one subject offering.");
+      });
+      return;
+    }
     try {
       await reenrollStudent(user.studentId, {
         nextYear: nextSemesterInfo.yearLevel,
         nextSemester: nextSemesterInfo.semester,
+        offeringIds: selectedOfferingIds.size > 0 ? Array.from(selectedOfferingIds) : undefined,
       });
       setShowReenrollModal(false);
       import("sonner").then(({ toast }) => {
@@ -301,7 +327,7 @@ function StudentEnrollment() {
           <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
-            className="w-full max-w-md rounded-xl bg-card p-6 shadow-lg"
+            className="w-full max-w-2xl rounded-xl bg-card p-6 shadow-lg"
           >
             <h2 className="font-heading text-lg font-bold text-foreground mb-4">
               Re-enrollment Confirmation
@@ -316,19 +342,52 @@ function StudentEnrollment() {
                   You will be automatically enrolled in the curriculum subjects for this term.
                 </p>
               </div>
-              {curriculumSubjects.length > 0 && (
-                <div className="max-h-40 overflow-y-auto rounded-lg border bg-muted/30 p-3">
-                  <p className="text-xs font-medium text-muted-foreground mb-2">
-                    Subjects to enroll:
+              {availableOfferings.length > 0 ? (
+                <div className="max-h-64 overflow-y-auto rounded-lg border bg-muted/30 p-3">
+                  <p className="mb-2 text-xs font-medium text-muted-foreground">
+                    Select subject offerings:
                   </p>
-                  <ul className="text-xs space-y-1">
-                    {curriculumSubjects.map((s) => (
-                      <li key={s.code} className="text-foreground">
-                        {s.code} - {s.title} ({s.units} units)
-                      </li>
+                  <div className="space-y-2">
+                    {availableOfferings.map((offering) => (
+                      <label
+                        key={offering.id}
+                        className="flex cursor-pointer items-start gap-2 rounded-md border bg-background p-3 text-xs"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={selectedOfferingIds.has(offering.id)}
+                          onChange={() =>
+                            setSelectedOfferingIds((current) => {
+                              const next = new Set(current);
+                              if (next.has(offering.id)) next.delete(offering.id);
+                              else next.add(offering.id);
+                              return next;
+                            })
+                          }
+                        />
+                        <span className="flex-1">
+                          <strong>{offering.subjectCode}</strong> - {offering.subjectTitle} (
+                          {offering.units} units)
+                          <span className="block text-muted-foreground">
+                            {offering.academicYear} · {offering.semester} ·{" "}
+                            {offering.schedule || "TBA"} · {offering.sectionName || "—"} ·{" "}
+                            {offering.facultyName || "TBA"}
+                          </span>
+                        </span>
+                      </label>
                     ))}
-                  </ul>
+                  </div>
+                  <p className="mt-3 text-right text-xs font-semibold">
+                    Selected units:{" "}
+                    {availableOfferings
+                      .filter((offering) => selectedOfferingIds.has(offering.id))
+                      .reduce((sum, offering) => sum + Number(offering.units || 0), 0)}
+                  </p>
                 </div>
+              ) : (
+                <p className="rounded-lg border bg-muted/30 p-3 text-xs text-muted-foreground">
+                  No active subject offerings are available for this target term.
+                </p>
               )}
               <div className="flex justify-end gap-2 pt-4">
                 <button

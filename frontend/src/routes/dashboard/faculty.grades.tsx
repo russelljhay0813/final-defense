@@ -25,6 +25,7 @@ import {
   addOrUpdateGrade,
   fetchFacultyOfferingStudents,
   fetchFacultyOfferings,
+  getStoredFacultyTermFilters,
   fetchGrades,
   type GradeEntry,
   type SubjectOffering,
@@ -169,7 +170,7 @@ function FacultyGrades() {
 
   useEffect(() => {
     let active = true;
-    fetchFacultyOfferings()
+    fetchFacultyOfferings(getStoredFacultyTermFilters())
       .then((offerings) => {
         if (active) setFacultyOfferings(offerings);
       })

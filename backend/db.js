@@ -690,9 +690,20 @@ export async function initDb(db) {
       id TEXT PRIMARY KEY,
       name TEXT UNIQUE NOT NULL,
       description TEXT,
+      durationYears INTEGER,
       status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'archived')),
       createdAt INTEGER NOT NULL
     )`,
+  );
+  const programColumns = await all(db, "PRAGMA table_info(programs)");
+  if (!programColumns.some((column) => column.name === "durationYears")) {
+    await run(db, "ALTER TABLE programs ADD COLUMN durationYears INTEGER");
+  }
+  await run(
+    db,
+    `UPDATE programs
+     SET durationYears = 3
+     WHERE LOWER(name) LIKE '%diploma%' AND (durationYears IS NULL OR durationYears != 3)`,
   );
 
   // Academic years
@@ -885,6 +896,12 @@ export async function initDb(db) {
       UNIQUE(programId, yearLevel, semester, subjectId)
     )`,
   );
+  await run(
+    db,
+    `DELETE FROM curriculum
+     WHERE yearLevel = '4th Year'
+       AND programId IN (SELECT id FROM programs WHERE LOWER(name) LIKE '%diploma%')`,
+  );
 
   // Subject Offerings (specific instance per academic year, semester, section)
   await run(
@@ -1042,6 +1059,79 @@ export async function initDb(db) {
       updatedAt INTEGER NOT NULL
     )`,
   );
+
+  // Student Request Forms
+  await run(
+    db,
+    `CREATE TABLE IF NOT EXISTS studentRequestTypes (
+      id TEXT PRIMARY KEY,
+      code TEXT UNIQUE NOT NULL,
+      name TEXT NOT NULL,
+      description TEXT,
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'inactive')),
+      createdAt INTEGER NOT NULL
+    )`,
+  );
+  await run(
+    db,
+    `CREATE TABLE IF NOT EXISTS studentRequests (
+      id TEXT PRIMARY KEY,
+      studentId TEXT NOT NULL,
+      requestTypeId TEXT NOT NULL,
+      details TEXT,
+      purpose TEXT,
+      status TEXT NOT NULL DEFAULT 'pending'
+        CHECK(status IN ('pending', 'under_review', 'approved', 'rejected', 'completed')),
+      remarks TEXT,
+      submittedAt INTEGER NOT NULL,
+      updatedAt INTEGER NOT NULL,
+      reviewedAt INTEGER,
+      reviewedBy TEXT,
+      FOREIGN KEY (studentId) REFERENCES students(id) ON DELETE CASCADE,
+      FOREIGN KEY (requestTypeId) REFERENCES studentRequestTypes(id) ON DELETE RESTRICT,
+      FOREIGN KEY (reviewedBy) REFERENCES users(id) ON DELETE SET NULL
+    )`,
+  );
+  await run(
+    db,
+    `CREATE TABLE IF NOT EXISTS studentRequestHistory (
+      id TEXT PRIMARY KEY,
+      requestId TEXT NOT NULL,
+      status TEXT NOT NULL,
+      remarks TEXT,
+      changedBy TEXT,
+      changedAt INTEGER NOT NULL,
+      FOREIGN KEY (requestId) REFERENCES studentRequests(id) ON DELETE CASCADE,
+      FOREIGN KEY (changedBy) REFERENCES users(id) ON DELETE SET NULL
+    )`,
+  );
+  const requestTypes = [
+    ["CERT-ENROL", "Certificate of Enrollment", "Request an enrollment certificate"],
+    [
+      "GOOD-MORAL",
+      "Good Moral Character Certificate",
+      "Request a good moral character certificate",
+    ],
+    [
+      "COR-COPY",
+      "Certificate of Registration Copy",
+      "Request a copy of the registration certificate",
+    ],
+    [
+      "INFO-CORRECT",
+      "Student Information Correction",
+      "Request correction of student profile information",
+    ],
+  ];
+  for (const [code, name, description] of requestTypes) {
+    await run(
+      db,
+      `INSERT INTO studentRequestTypes (id, code, name, description, status, createdAt)
+       SELECT ?, ?, ?, ?, 'active', ?
+       WHERE NOT EXISTS (SELECT 1 FROM studentRequestTypes WHERE code = ?)`,
+      [crypto.randomUUID(), code, name, description, Date.now(), code],
+    );
+  }
 
   await ensureFacultyEvaluationSchema(db);
 
@@ -1280,8 +1370,8 @@ export async function initDb(db) {
       progIds[name] = id;
       await run(
         db,
-        `INSERT INTO programs (id, name, description, status, createdAt) VALUES (?, ?, ?, ?, ?)`,
-        [id, name, "", "active", now],
+        `INSERT INTO programs (id, name, description, durationYears, status, createdAt) VALUES (?, ?, ?, ?, ?, ?)`,
+        [id, name, "", /\bdiploma\b/i.test(name) ? 3 : null, "active", now],
       );
     }
 

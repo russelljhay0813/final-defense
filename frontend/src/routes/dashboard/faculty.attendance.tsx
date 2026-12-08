@@ -14,6 +14,7 @@ import { toast } from "sonner";
 import { FacultyBreadcrumb } from "@/components/FacultyBreadcrumb";
 import {
   fetchFacultyOfferings,
+  getStoredFacultyTermFilters,
   fetchFacultyOfferingStudents,
   fetchAttendanceRecords,
   saveAttendanceRecord,
@@ -46,7 +47,7 @@ function FacultyAttendance() {
 
   const loadFacultyOfferings = useCallback(async () => {
     try {
-      setFacultyOfferings(await fetchFacultyOfferings());
+      setFacultyOfferings(await fetchFacultyOfferings(getStoredFacultyTermFilters()));
     } catch {
       setFacultyOfferings([]);
     }

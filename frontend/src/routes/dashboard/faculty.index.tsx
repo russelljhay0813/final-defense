@@ -104,8 +104,16 @@ function FacultyDashboard() {
 
   const loadFacultyData = useCallback(async () => {
     if (!user?.id) return;
+    const academicYear =
+      typeof window === "undefined"
+        ? undefined
+        : localStorage.getItem("piat:faculty-academic-year") || undefined;
+    const semester =
+      typeof window === "undefined"
+        ? undefined
+        : localStorage.getItem("piat:faculty-semester") || undefined;
     const results = await Promise.allSettled([
-      fetchFacultyOfferings(),
+      fetchFacultyOfferings({ academicYear, semester }),
       fetchEnrollments({ status: "enrolled" }),
       fetchGrades(),
       fetchNotifications(user.id),
@@ -184,6 +192,9 @@ function FacultyDashboard() {
 
   useEffect(() => {
     loadFacultyData();
+    const onTermChanged = () => loadFacultyData();
+    window.addEventListener("piat:faculty-term-changed", onTermChanged);
+    return () => window.removeEventListener("piat:faculty-term-changed", onTermChanged);
   }, [loadFacultyData]);
 
   const todayClasses = useMemo(

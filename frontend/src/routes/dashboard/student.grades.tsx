@@ -26,6 +26,12 @@ function finalGradeForOffering(grades: GradeEntry[], offeringId: string): GradeE
   );
 }
 
+function gradeRemark(grade: GradeEntry | null): string {
+  if (!grade || grade.grade === null || grade.grade === undefined) return "Missing";
+  if (grade.grade < 0 || grade.grade > 100) return "Invalid";
+  return grade.grade >= 75 ? "Passed" : "Failed";
+}
+
 function StudentGrades() {
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -143,7 +149,9 @@ function StudentGrades() {
                             {grade ? grade.grade.toFixed(2) : "--"}
                           </td>
                           <td className="px-4 py-3 text-center">--</td>
-                          <td className="px-4 py-3 text-center">{grade?.remarks || "--"}</td>
+                          <td className="px-4 py-3 text-center">
+                            {grade ? grade.remarks || gradeRemark(grade) : "Missing"}
+                          </td>
                         </tr>
                       );
                     })}

@@ -135,8 +135,26 @@ export async function fetchSubjectOfferings(filters?: {
   return requestAllPages<SubjectOffering>("/api/subject-offerings", params);
 }
 
-export async function fetchFacultyOfferings(): Promise<SubjectOffering[]> {
-  return request<SubjectOffering[]>("/api/faculty/offerings");
+export async function fetchFacultyOfferings(filters?: {
+  academicYear?: string;
+  semester?: string;
+}): Promise<SubjectOffering[]> {
+  const params = new URLSearchParams();
+  if (filters?.academicYear) params.set("academicYear", filters.academicYear);
+  if (filters?.semester) params.set("semester", filters.semester);
+  const query = params.toString() ? `?${params}` : "";
+  return request<SubjectOffering[]>(`/api/faculty/offerings${query}`);
+}
+
+export function getStoredFacultyTermFilters(): {
+  academicYear?: string;
+  semester?: string;
+} {
+  if (typeof window === "undefined") return {};
+  return {
+    academicYear: localStorage.getItem("piat:faculty-academic-year") || undefined,
+    semester: localStorage.getItem("piat:faculty-semester") || undefined,
+  };
 }
 
 export interface FacultyRosterStudent {
@@ -931,6 +949,7 @@ export interface Program {
   id: string;
   name: string;
   description: string | null;
+  durationYears: number | null;
   status: string;
   createdAt: string;
 }
@@ -1015,6 +1034,128 @@ export async function deleteCurriculumItem(id: string): Promise<void> {
   });
 }
 
+export async function updateCurriculumItem(
+  id: string,
+  item: { programId: string; yearLevel: string; semester: string; subjectId: string },
+): Promise<CurriculumItem> {
+  return request<CurriculumItem>(`/api/curriculum/${id}`, {
+    method: "PUT",
+    body: JSON.stringify(item),
+  });
+}
+
+export interface CorData {
+  student: {
+    studentId: string;
+    name: string;
+  };
+  academicContext: {
+    academicYear: string;
+    semester: string;
+    yearLevel: string;
+    program: string;
+    section: string;
+  };
+  subjects: Array<{
+    subjectCode: string;
+    subjectTitle: string;
+    units: number;
+    schedule?: string | null;
+    room?: string | null;
+    sectionName?: string | null;
+    facultyName?: string | null;
+  }>;
+  totalUnits: number;
+}
+
+export async function fetchCor(
+  studentId: string,
+  filters?: { academicYearId?: string; semesterId?: string },
+): Promise<CorData> {
+  const params = new URLSearchParams();
+  if (filters?.academicYearId) params.set("academicYearId", filters.academicYearId);
+  if (filters?.semesterId) params.set("semesterId", filters.semesterId);
+  const query = params.toString() ? `?${params}` : "";
+  return request<CorData>(`/api/cor/${encodeURIComponent(studentId)}${query}`);
+}
+
+export interface StudentRequestType {
+  id: string;
+  code: string;
+  name: string;
+  description?: string | null;
+}
+
+export interface StudentRequest {
+  id: string;
+  studentId: string;
+  requestTypeId: string;
+  requestTypeCode?: string;
+  requestTypeName?: string;
+  details?: string | null;
+  purpose?: string | null;
+  status: "pending" | "under_review" | "approved" | "rejected" | "completed";
+  remarks?: string | null;
+  submittedAt: number;
+  updatedAt: number;
+  reviewedAt?: number | null;
+  studentNumber?: string;
+  firstName?: string;
+  middleName?: string;
+  lastName?: string;
+  history?: Array<{
+    id: string;
+    status: string;
+    remarks?: string | null;
+    changedByName?: string | null;
+    changedAt: number;
+  }>;
+}
+
+export async function fetchStudentRequestTypes(): Promise<StudentRequestType[]> {
+  return request<StudentRequestType[]>("/api/student-request-types");
+}
+
+export async function fetchStudentRequests(filters?: {
+  studentId?: string;
+  status?: string;
+  requestTypeId?: string;
+  search?: string;
+}): Promise<StudentRequest[]> {
+  const params = new URLSearchParams();
+  if (filters?.studentId) params.set("studentId", filters.studentId);
+  if (filters?.status) params.set("status", filters.status);
+  if (filters?.requestTypeId) params.set("requestTypeId", filters.requestTypeId);
+  if (filters?.search) params.set("search", filters.search);
+  const query = params.toString() ? `?${params}` : "";
+  return request<StudentRequest[]>(`/api/student-requests${query}`);
+}
+
+export async function fetchStudentRequest(id: string): Promise<StudentRequest> {
+  return request<StudentRequest>(`/api/student-requests/${encodeURIComponent(id)}`);
+}
+
+export async function createStudentRequest(payload: {
+  requestTypeId: string;
+  purpose?: string;
+  details?: string;
+}): Promise<StudentRequest> {
+  return request<StudentRequest>("/api/student-requests", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateStudentRequestStatus(
+  id: string,
+  payload: { status: StudentRequest["status"]; remarks?: string },
+): Promise<StudentRequest> {
+  return request<StudentRequest>(`/api/student-requests/${encodeURIComponent(id)}/status`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
 // ---------- SECTIONS ----------
 export interface Section {
   id: string;
@@ -1066,10 +1207,13 @@ export interface EligibleReenrollment {
   academicYear?: string;
   section?: string;
   sectionId?: string;
+  eligibilityStatus?: "eligible" | "ineligible" | "manual_review" | "processed";
+  eligibilityReason?: string;
+  canProcess?: boolean;
 }
 
 export async function fetchEligibleReenrollments(): Promise<EligibleReenrollment[]> {
-  return request<EligibleReenrollment[]>("/api/students/eligible-for-reenrollment");
+  return request<EligibleReenrollment[]>("/api/students/eligible-for-reenrollment?includeAll=true");
 }
 
 export interface ReenrollmentResult {
@@ -1084,11 +1228,49 @@ export interface ReenrollmentResult {
 
 export async function reenrollStudent(
   studentId: string,
-  data: { nextSemester?: string; nextYear?: string; nextAcademicYear?: string },
+  data: {
+    nextSemester?: string;
+    nextYear?: string;
+    nextAcademicYear?: string;
+    offeringIds?: string[];
+  },
 ): Promise<ReenrollmentResult> {
   return request<ReenrollmentResult>(`/api/students/${encodeURIComponent(studentId)}/reenroll`, {
     method: "POST",
     body: JSON.stringify(data),
+  });
+}
+
+export interface ReenrollmentOffering {
+  id: string;
+  subjectCode: string;
+  subjectTitle: string;
+  units: number;
+  schedule?: string | null;
+  room?: string | null;
+  status: string;
+  academicYear: string;
+  semester: string;
+  sectionName?: string | null;
+  facultyName?: string | null;
+  alreadyEnrolled?: number | boolean;
+}
+
+export async function fetchReenrollmentOfferings(
+  studentId: string,
+): Promise<{ target: ReenrollmentResult["target"]; offerings: ReenrollmentOffering[] }> {
+  return request(`/api/students/${encodeURIComponent(studentId)}/reenrollment-offerings`);
+}
+
+export async function bulkReenrollStudents(studentIds: string[]): Promise<{
+  successful: Array<{ studentId: string; target: ReenrollmentResult["target"] }>;
+  rejected: Array<{ studentId: string; message: string }>;
+  skipped: Array<{ studentId: string; message: string }>;
+  failed: Array<{ studentId: string; message: string }>;
+}> {
+  return request("/api/students/reenroll/bulk", {
+    method: "POST",
+    body: JSON.stringify({ studentIds }),
   });
 }
 
