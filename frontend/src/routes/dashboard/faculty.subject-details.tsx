@@ -102,6 +102,11 @@ function SubjectDetailsPage() {
   const getGradebookRow = (studentIdHuman: string) =>
     gradebookData?.rows.find((row) => row.studentId === studentIdHuman);
 
+  const cleanExportText = (value: string | null | undefined) =>
+    String(value || "")
+      .replace(/\s*\[(?:SYNTHETIC-DEMO|MOCK-DATA):[^\]]+\]/gi, "")
+      .trim();
+
   const filteredStudents = useMemo(() => {
     if (!searchQuery.trim()) return enrolledStudents;
     return enrolledStudents.filter(
@@ -117,6 +122,10 @@ function SubjectDetailsPage() {
     const data = gradebookData;
     const pdf = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
     const pageWidth = pdf.internal.pageSize.getWidth();
+    const pageHeight = pdf.internal.pageSize.getHeight();
+    const cleanSectionName = cleanExportText(data.offering.sectionName);
+    const cleanProgramName = cleanExportText(data.offering.programName);
+    const cleanSubjectTitle = cleanExportText(data.offering.subjectTitle);
     let y = 42;
     pdf.setFillColor(128, 0, 0);
     pdf.rect(0, 0, pageWidth, 54, "F");
@@ -127,57 +136,56 @@ function SubjectDetailsPage() {
     pdf.setTextColor(0, 0, 0);
     y = 74;
     pdf.setFontSize(10);
-    pdf.text(`${data.offering.subjectCode} - ${data.offering.subjectTitle}`, 36, y);
+    pdf.text(`${data.offering.subjectCode} - ${cleanSubjectTitle}`, 36, y);
     y += 16;
     pdf.text(
-      `${data.offering.academicYear} | ${data.offering.semester} | ${data.offering.programName || "-"} | ${data.offering.sectionName || "-"}`,
+      `${data.offering.academicYear} | ${data.offering.semester} | ${cleanProgramName || "-"} | ${cleanSectionName || "-"}`,
       36,
       y,
+      { maxWidth: pageWidth - 72 },
     );
-    y += 16;
-    pdf.text(`Faculty: ${data.offering.facultyName || "-"}`, 36, y);
+    y += 24;
+    pdf.text(`Faculty: ${cleanExportText(data.offering.facultyName) || "-"}`, 36, y);
     y += 24;
 
     const columns = [
-      ["Student ID", 70],
-      ["Student Name", 140],
-      ["Program", 80],
-      ["Year Level", 55],
-      ["Prelim", 50],
-      ["Midterm", 50],
-      ["Final", 50],
-      ["Overall", 50],
-      ["Remarks", 80],
-      ["Status", 70],
+      ["Student ID", 86],
+      ["Student Name", 150],
+      ["Program", 95],
+      ["Year Level", 68],
+      ["Prelim", 58],
+      ["Midterm", 58],
+      ["Final", 58],
+      ["Overall", 58],
+      ["Remarks", 92],
+      ["Status", 72],
     ] as const;
     const tableWidth = columns.reduce((sum, [, width]) => sum + width, 0);
     const startX = (pageWidth - tableWidth) / 2;
     const drawHeader = () => {
       let x = startX;
+      const headerHeight = 22;
       pdf.setFillColor(128, 0, 0);
+      pdf.setDrawColor(128, 0, 0);
       pdf.setTextColor(255, 255, 255);
       pdf.setFont("helvetica", "bold");
-      pdf.rect(startX, y - 12, tableWidth, 18, "F");
+      pdf.setFontSize(8);
+      pdf.rect(startX, y - 14, tableWidth, headerHeight, "F");
       columns.forEach(([label, width]) => {
-        pdf.text(label, x + 3, y, { maxWidth: width - 6 });
+        pdf.text(label, x + 4, y - 1, { maxWidth: width - 8 });
         x += width;
       });
       pdf.setTextColor(0, 0, 0);
-      y += 18;
+      y += headerHeight;
     };
     drawHeader();
     pdf.setFont("helvetica", "normal");
-    data.rows.forEach((row) => {
-      if (y > pdf.internal.pageSize.getHeight() - 46) {
-        pdf.addPage();
-        y = 42;
-        drawHeader();
-      }
-      let x = startX;
-      [
+    pdf.setFontSize(8);
+    data.rows.forEach((row, rowIndex) => {
+      const values = [
         row.studentId,
         row.name,
-        row.programName || data.offering.programName || "-",
+        row.programName || cleanProgramName || "-",
         row.yearLevel || data.offering.yearLevel || "-",
         row.periodResults.prelim?.toFixed(2) ?? "Missing",
         row.periodResults.midterm?.toFixed(2) ?? "Missing",
@@ -185,12 +193,42 @@ function SubjectDetailsPage() {
         row.finalGrade?.toFixed(2) ?? "Missing",
         row.remarks,
         row.finalized ? "Finalized" : "Incomplete",
-      ].forEach((value, index) => {
+      ].map((value) => String(value));
+
+      const wrappedValues = values.map((value, index) => {
+        const width = columns[index][1] - 8;
+        return pdf.splitTextToSize(value, width) as string[];
+      });
+      const rowHeight = Math.max(
+        18,
+        ...wrappedValues.map((lines) => lines.length * 9 + 8),
+      );
+
+      if (y + rowHeight > pageHeight - 42) {
+        pdf.addPage();
+        y = 42;
+        drawHeader();
+      }
+
+      if (rowIndex % 2 === 1) {
+        pdf.setFillColor(247, 248, 250);
+        pdf.rect(startX, y - 14, tableWidth, rowHeight, "F");
+      }
+
+      let x = startX;
+      pdf.setDrawColor(210, 210, 210);
+      pdf.rect(startX, y - 14, tableWidth, rowHeight);
+      values.forEach((value, index) => {
         const [, width] = columns[index];
-        pdf.text(String(value), x + 3, y, { maxWidth: width - 6 });
+        pdf.line(x, y - 14, x, y - 14 + rowHeight);
+        const lines = wrappedValues[index];
+        lines.forEach((line, lineIndex) => {
+          pdf.text(line, x + 4, y + lineIndex * 9, { maxWidth: width - 8 });
+        });
         x += width;
       });
-      y += 16;
+      pdf.line(startX + tableWidth, y - 14, startX + tableWidth, y - 14 + rowHeight);
+      y += rowHeight;
     });
     const pageCount = pdf.getNumberOfPages();
     for (let page = 1; page <= pageCount; page++) {
@@ -204,7 +242,7 @@ function SubjectDetailsPage() {
       );
     }
     pdf.save(
-      `historical-gradebook-${data.offering.subjectCode}-${data.offering.sectionName || "section"}.pdf`,
+      `historical-gradebook-${data.offering.subjectCode}-${cleanSectionName || "section"}.pdf`,
     );
     toast.success("Historical gradebook PDF exported.");
   };
@@ -219,9 +257,9 @@ function SubjectDetailsPage() {
       const worksheetData = [
         ["Faculty", data.offering.facultyName || ""],
         ["Subject Code", data.offering.subjectCode],
-        ["Subject Name", data.offering.subjectTitle],
-        ["Program", data.offering.programName || ""],
-        ["Section", data.offering.sectionName || ""],
+        ["Subject Name", cleanExportText(data.offering.subjectTitle)],
+        ["Program", cleanExportText(data.offering.programName)],
+        ["Section", cleanExportText(data.offering.sectionName)],
         ["Academic Year", data.offering.academicYear],
         ["Semester", data.offering.semester],
         [],
@@ -273,7 +311,7 @@ function SubjectDetailsPage() {
       XLSX.utils.book_append_sheet(workbook, worksheet, "Historical Gradebook");
       XLSX.writeFile(
         workbook,
-        `historical-gradebook-${data.offering.subjectCode}-${data.offering.sectionName || "section"}.xlsx`,
+        `historical-gradebook-${data.offering.subjectCode}-${cleanExportText(data.offering.sectionName) || "section"}.xlsx`,
       );
       toast.success("Historical gradebook Excel exported.");
     } catch (error) {
@@ -351,9 +389,9 @@ function SubjectDetailsPage() {
               ],
             }),
             new Paragraph(`Faculty: ${data.offering.facultyName || "-"}`),
-            new Paragraph(`${data.offering.subjectCode} - ${data.offering.subjectTitle}`),
+            new Paragraph(`${data.offering.subjectCode} - ${cleanExportText(data.offering.subjectTitle)}`),
             new Paragraph(
-              `${data.offering.academicYear} | ${data.offering.semester} | ${data.offering.programName || "-"} | ${data.offering.sectionName || "-"}`,
+              `${data.offering.academicYear} | ${data.offering.semester} | ${cleanExportText(data.offering.programName) || "-"} | ${cleanExportText(data.offering.sectionName) || "-"}`,
             ),
             new Paragraph(`Generated: ${new Date(data.generatedAt).toLocaleString()}`),
             table,
@@ -365,7 +403,7 @@ function SubjectDetailsPage() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `historical-gradebook-${data.offering.subjectCode}-${data.offering.sectionName || "section"}.docx`;
+    link.download = `historical-gradebook-${data.offering.subjectCode}-${cleanExportText(data.offering.sectionName) || "section"}.docx`;
     link.click();
     URL.revokeObjectURL(url);
     toast.success("Historical gradebook Word document exported.");
