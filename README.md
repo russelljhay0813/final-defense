@@ -61,6 +61,36 @@ The preserved review reports are in [`docs/reports/`](./docs/reports/).
   ```
 - This creates 180 marked student records, accounts, curriculum-backed offerings, enrollments, grades, attendance, notifications, and academic history. Use `npm run seed:test:reset` to regenerate it safely.
 - All mock student accounts use the password `PiatTest2026!`; the generated report is written to `MOCK_DATA_TEST_REPORT.md`.
+- Joyce Cruz's historical teaching records are integrated into the normal application database selected by the backend configuration. Newly generated records use `demo-joyce-` IDs and `[SYNTHETIC-DEMO:JOYCE-HISTORY]` markers; they are capstone demonstration data, not real institutional history. Normal Joyce login does not require the isolated fixture or a special backend.
+  See the [actual-database integration report](./PIAT_JOYCE_CRUZ_ACTUAL_DATABASE_HISTORICAL_RECORDS_REPORT.md) for checksums, per-period record counts, verification results, limitations, and rollback instructions.
+  The transaction-based integration tool is restricted to the verified local `database/piat.db` and requires explicit source and backup checksums:
+  ```powershell
+  node backend\migration\integrate-joyce-cruz-history-actual.mjs --apply `
+    --backup "<verified-backup-path>" `
+    --expected-source-sha256 "<current-database-sha256>" `
+    --backup-sha256 "<backup-sha256>"
+  ```
+  Stop the backend before restoring a backup. The restore mode also requires the expected current database checksum:
+  ```powershell
+  node backend\migration\integrate-joyce-cruz-history-actual.mjs --restore-backup `
+    --backup "<verified-backup-path>" `
+    --backup-sha256 "<backup-sha256>" `
+    --expected-current-sha256 "<post-integration-database-sha256>"
+  ```
+- The separate Joyce fixture is retained for isolated API and export tests only. To rebuild that test fixture:
+  ```bash
+  npm run seed:joyce-history
+  ```
+  It can be run with its special backend launcher for fixture-only checks:
+  ```bash
+  npm run backend:start:joyce-history-demo
+  ```
+  For normal Faculty Portal use, start the usual backend and frontend instead:
+  ```bash
+  npm run backend:start
+  npm run dev
+  ```
+  The Vite `/api` proxy targets the backend on port 4000.
 
 ## Notes
 

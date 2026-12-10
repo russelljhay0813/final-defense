@@ -475,6 +475,25 @@ function validateDestinationSchema(source, destination) {
       !sourceNames.includes("durationYears") &&
       targetNames.includes("durationYears");
     let comparableTargetNames = targetNames;
+    let comparableSourceNames = sourceNames;
+    if (table.name === "announcements") {
+      comparableSourceNames = comparableSourceNames.filter(
+        (name) => !["status", "publishAt", "archivedAt"].includes(name),
+      );
+      comparableTargetNames = comparableTargetNames.filter(
+        (name) => !["status", "publishAt", "archivedAt"].includes(name),
+      );
+    }
+    if (table.name === "studentRegistrationApplications") {
+      comparableSourceNames = comparableSourceNames.filter(
+        (name) =>
+          !["eligibilityStatus", "eligibilityReason", "decidedAt", "decidedBy"].includes(name),
+      );
+      comparableTargetNames = comparableTargetNames.filter(
+        (name) =>
+          !["eligibilityStatus", "eligibilityReason", "decidedAt", "decidedBy"].includes(name),
+      );
+    }
     if (hasMaximumPointsUpgrade) {
       comparableTargetNames = comparableTargetNames.filter((name) => name !== "maxPoints");
     }
@@ -493,8 +512,8 @@ function validateDestinationSchema(source, destination) {
       }
     }
     if (
-      comparableTargetNames.length !== sourceNames.length ||
-      JSON.stringify(sourceNames) !== JSON.stringify(comparableTargetNames)
+      comparableTargetNames.length !== comparableSourceNames.length ||
+      JSON.stringify(comparableSourceNames) !== JSON.stringify(comparableTargetNames)
     ) {
       throw new MigrationError("COLUMN_MAPPING_MISMATCH", "schema-validation", {
         table: table.name,
@@ -502,6 +521,14 @@ function validateDestinationSchema(source, destination) {
     }
     for (const sourceColumn of table.columns) {
       const target = destinationColumns.find((column) => column.column_name === sourceColumn.name);
+      if (!target && (
+        (table.name === "announcements" &&
+          ["status", "publishAt", "archivedAt"].includes(sourceColumn.name)) ||
+        (table.name === "studentRegistrationApplications" &&
+          ["eligibilityStatus", "eligibilityReason", "decidedAt", "decidedBy"].includes(sourceColumn.name))
+      )) {
+        continue;
+      }
       const type = String(target.data_type).toLowerCase();
       const sourceType = String(sourceColumn.type || "")
         .trim()
@@ -1198,11 +1225,33 @@ export async function migrateSqliteToPostgres({
     const sourceFingerprint = sourceSchemaFingerprint(source.tables);
     const supportedColumnCount = supportedSourceSchemas.get(sourceFingerprint);
     const programTable = source.tables.find((table) => table.name === "programs");
+    const gradeTable = source.tables.find((table) => table.name === "grades");
     const hasDurationYears = programTable?.columns.some(
       (column) => column.name === "durationYears",
     );
+    const hasSyntheticMarker = gradeTable?.columns.some(
+      (column) => column.name === "syntheticMarker",
+    );
+    const announcementTable = source.tables.find((table) => table.name === "announcements");
+    const applicationTable = source.tables.find(
+      (table) => table.name === "studentRegistrationApplications",
+    );
+    const hasAnnouncementLifecycleColumns =
+      announcementTable?.columns.some((column) => column.name === "status") &&
+      announcementTable?.columns.some((column) => column.name === "publishAt") &&
+      announcementTable?.columns.some((column) => column.name === "archivedAt");
+    const hasReenrollmentDecisionColumns =
+      applicationTable?.columns.some((column) => column.name === "eligibilityStatus") &&
+      applicationTable?.columns.some((column) => column.name === "eligibilityReason") &&
+      applicationTable?.columns.some((column) => column.name === "decidedAt") &&
+      applicationTable?.columns.some((column) => column.name === "decidedBy");
+    const lifecycleColumnAdjustment =
+      (hasAnnouncementLifecycleColumns ? 3 : 0) +
+      (hasReenrollmentDecisionColumns ? 4 : 0);
     const supportedNewLayout =
-      source.columnCount === 261 && hasDurationYears && !supportedColumnCount;
+      source.columnCount === (hasSyntheticMarker ? 262 : 261) + lifecycleColumnAdjustment &&
+      hasDurationYears &&
+      !supportedColumnCount;
     const supportedLegacyLayout =
       (source.columnCount === 259 || source.columnCount === 260) &&
       programTable &&
@@ -1215,12 +1264,12 @@ export async function migrateSqliteToPostgres({
     ].every((tableName) => source.tableNames.includes(tableName));
     const supportedStep2Layout =
       source.tableNames.length === 32 &&
-      source.columnCount === 284 &&
+      source.columnCount === (hasSyntheticMarker ? 285 : 284) + lifecycleColumnAdjustment &&
       hasDurationYears &&
       hasStep2RequestTables;
     const supportedStep2LegacyLayout =
       source.tableNames.length === 32 &&
-      source.columnCount === 283 &&
+      source.columnCount === (hasSyntheticMarker ? 284 : 283) + lifecycleColumnAdjustment &&
       hasDurationYears &&
       hasStep2RequestTables;
     if (

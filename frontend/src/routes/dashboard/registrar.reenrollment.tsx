@@ -120,6 +120,26 @@ function RegistrarReenrollment() {
     setLoading(false);
   };
 
+  const handleApproveAllEligible = async () => {
+    const eligibleIds = eligible
+      .filter((student) => student.canProcess === true)
+      .map((student) => student.studentId);
+    if (eligibleIds.length === 0 || loading) return;
+    if (!window.confirm(`Approve all ${eligibleIds.length} eligible students?`)) return;
+    setLoading(true);
+    setBulkResult(null);
+    try {
+      const result = await bulkReenrollStudents(eligibleIds);
+      setBulkResult(result);
+      setSelectedIds(new Set());
+      toast.success(`${result.successful.length} eligible students approved.`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Bulk approval failed");
+    }
+    await Promise.all([loadEligible(), loadStudents()]);
+    setLoading(false);
+  };
+
   const handleReenroll = async (student: EligibleReenrollment) => {
     if (!confirm(`Approve re-enrollment for ${student.firstName} ${student.lastName}?`)) return;
     setLoading(true);
@@ -177,6 +197,14 @@ function RegistrarReenrollment() {
 
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-sm text-muted-foreground">{selectedIds.size} selected</span>
+        <button
+          type="button"
+          onClick={handleApproveAllEligible}
+          disabled={loading || !eligible.some((student) => student.canProcess === true)}
+          className="rounded-lg bg-success px-3 py-2 text-sm font-medium text-white disabled:opacity-50"
+        >
+          {loading ? "Approving..." : "Approve All Eligible"}
+        </button>
         <button
           type="button"
           onClick={handleBulkReenroll}

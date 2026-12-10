@@ -139,14 +139,16 @@ function SubjectDetailsPage() {
     y += 24;
 
     const columns = [
-      ["Student ID", 75],
-      ["Student Name", 160],
-      ["Prelim", 55],
-      ["Midterm", 55],
-      ["Final", 55],
-      ["Overall", 55],
-      ["Remarks", 65],
-      ["Status", 65],
+      ["Student ID", 70],
+      ["Student Name", 140],
+      ["Program", 80],
+      ["Year Level", 55],
+      ["Prelim", 50],
+      ["Midterm", 50],
+      ["Final", 50],
+      ["Overall", 50],
+      ["Remarks", 80],
+      ["Status", 70],
     ] as const;
     const tableWidth = columns.reduce((sum, [, width]) => sum + width, 0);
     const startX = (pageWidth - tableWidth) / 2;
@@ -175,6 +177,8 @@ function SubjectDetailsPage() {
       [
         row.studentId,
         row.name,
+        row.programName || data.offering.programName || "-",
+        row.yearLevel || data.offering.yearLevel || "-",
         row.periodResults.prelim?.toFixed(2) ?? "Missing",
         row.periodResults.midterm?.toFixed(2) ?? "Missing",
         row.periodResults.final?.toFixed(2) ?? "Missing",
@@ -207,72 +211,76 @@ function SubjectDetailsPage() {
 
   const exportExcel = async () => {
     if (!gradebookData) return toast.error("No gradebook data is available.");
-    const [{ default: XLSX }, data] = await Promise.all([
-      import("xlsx"),
-      Promise.resolve(gradebookData),
-    ]);
-    const worksheetData = [
-      ["Faculty", data.offering.facultyName || ""],
-      ["Subject Code", data.offering.subjectCode],
-      ["Subject Name", data.offering.subjectTitle],
-      ["Program", data.offering.programName || ""],
-      ["Section", data.offering.sectionName || ""],
-      ["Academic Year", data.offering.academicYear],
-      ["Semester", data.offering.semester],
-      [],
-      [
-        "Student ID",
-        "Student Name",
-        "Program",
-        "Year Level",
-        "Prelim",
-        "Midterm",
-        "Final",
-        "Overall",
-        "Remarks",
-        "Status",
-        "Passing Threshold",
-      ],
-      ...data.rows.map((row) => [
-        row.studentId,
-        row.name,
-        row.programName || data.offering.programName || "",
-        row.yearLevel || data.offering.yearLevel || "",
-        row.periodResults.prelim ?? null,
-        row.periodResults.midterm ?? null,
-        row.periodResults.final ?? null,
-        row.finalGrade ?? null,
-        row.remarks,
-        row.finalized ? "Finalized" : "Incomplete",
-        data.passingThreshold,
-      ]),
-    ];
-    const worksheet = XLSX.utils.aoa_to_sheet(worksheetData);
-    worksheet["!autofilter"] = { ref: "A9:K9" };
-    worksheet["!cols"] = [
-      { wch: 14 },
-      { wch: 24 },
-      { wch: 28 },
-      { wch: 12 },
-      { wch: 10 },
-      { wch: 10 },
-      { wch: 10 },
-      { wch: 10 },
-      { wch: 14 },
-      { wch: 14 },
-      { wch: 18 },
-    ];
-    (worksheet as unknown as { "!freeze": { xSplit: number; ySplit: number } })["!freeze"] = {
-      xSplit: 0,
-      ySplit: 9,
-    };
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, "Historical Gradebook");
-    XLSX.writeFile(
-      workbook,
-      `historical-gradebook-${data.offering.subjectCode}-${data.offering.sectionName || "section"}.xlsx`,
-    );
-    toast.success("Historical gradebook Excel exported.");
+    try {
+      const [{ default: XLSX }, data] = await Promise.all([
+        import("xlsx"),
+        Promise.resolve(gradebookData),
+      ]);
+      const worksheetData = [
+        ["Faculty", data.offering.facultyName || ""],
+        ["Subject Code", data.offering.subjectCode],
+        ["Subject Name", data.offering.subjectTitle],
+        ["Program", data.offering.programName || ""],
+        ["Section", data.offering.sectionName || ""],
+        ["Academic Year", data.offering.academicYear],
+        ["Semester", data.offering.semester],
+        [],
+        [
+          "Student ID",
+          "Student Name",
+          "Program",
+          "Year Level",
+          "Prelim",
+          "Midterm",
+          "Final",
+          "Overall",
+          "Remarks",
+          "Status",
+          "Passing Threshold",
+        ],
+        ...data.rows.map((row) => [
+          row.studentId,
+          row.name,
+          row.programName || data.offering.programName || "",
+          row.yearLevel || data.offering.yearLevel || "",
+          row.periodResults.prelim,
+          row.periodResults.midterm,
+          row.periodResults.final,
+          row.finalGrade,
+          row.remarks,
+          row.finalized ? "Finalized" : "Incomplete",
+          data.passingThreshold,
+        ]),
+      ];
+      const worksheet = XLSX.utils.aoa_to_sheet(worksheetData);
+      worksheet["!autofilter"] = {
+        ref: `A9:K${Math.max(9, data.rows.length + 9)}`,
+      };
+      worksheet["!cols"] = [
+        { wch: 14 },
+        { wch: 24 },
+        { wch: 32 },
+        { wch: 14 },
+        { wch: 12 },
+        { wch: 12 },
+        { wch: 12 },
+        { wch: 12 },
+        { wch: 20 },
+        { wch: 16 },
+        { wch: 18 },
+      ];
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, worksheet, "Historical Gradebook");
+      XLSX.writeFile(
+        workbook,
+        `historical-gradebook-${data.offering.subjectCode}-${data.offering.sectionName || "section"}.xlsx`,
+      );
+      toast.success("Historical gradebook Excel exported.");
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Could not export historical gradebook Excel.",
+      );
+    }
   };
 
   const exportDocx = async () => {
@@ -284,6 +292,8 @@ function SubjectDetailsPage() {
       children: [
         "Student ID",
         "Student Name",
+        "Program",
+        "Year Level",
         "Prelim",
         "Midterm",
         "Final",
@@ -312,6 +322,8 @@ function SubjectDetailsPage() {
               children: [
                 row.studentId,
                 row.name,
+                row.programName || data.offering.programName || "-",
+                row.yearLevel || data.offering.yearLevel || "-",
                 row.periodResults.prelim?.toFixed(2) ?? "Missing",
                 row.periodResults.midterm?.toFixed(2) ?? "Missing",
                 row.periodResults.final?.toFixed(2) ?? "Missing",
@@ -323,7 +335,7 @@ function SubjectDetailsPage() {
         ),
       ],
     });
-    const document = new Document({
+    const docxDocument = new Document({
       sections: [
         {
           properties: {},
@@ -349,7 +361,7 @@ function SubjectDetailsPage() {
         },
       ],
     });
-    const blob = await Packer.toBlob(document);
+    const blob = await Packer.toBlob(docxDocument);
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;

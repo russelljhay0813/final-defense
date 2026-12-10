@@ -183,7 +183,7 @@ test("defaults to preview, imports all rows only when explicitly executed, then 
     });
     assert.equal(dryRun.status, "DRY_RUN");
     assert.equal(dryRun.sourceTables, 32);
-    assert.equal(dryRun.sourceColumns, 284);
+    assert.equal(dryRun.sourceColumns, 288);
     assert.equal(dryRun.sourceRows, verifiedSourceRows);
     assert.equal(dryRun.reconciled, false);
     await assertDatabaseEmpty(database);
@@ -242,6 +242,12 @@ test("defaults to preview, imports all rows only when explicitly executed, then 
     assert.ok(
       imported.tables.every((table) => table.countsMatch && table.keysMatch && table.valuesMatch),
     );
+    const provenanceCount = await database.query(
+      `SELECT COUNT(*) AS count FROM public.grades
+       WHERE "syntheticMarker" = $1`,
+      ["[SYNTHETIC-DEMO:JOYCE-HISTORY]"],
+    );
+    assert.equal(Number(provenanceCount.rows[0].count), 1196);
 
     const rerun = await executeMigration({
       sourcePath: verifiedSourcePath,
@@ -293,7 +299,7 @@ test("supports the explicit legacy schema without grades.maxPoints", async () =>
     });
     assert.equal(dryRun.status, "DRY_RUN");
     assert.equal(dryRun.sourceTables, 32);
-    assert.equal(dryRun.sourceColumns, 283);
+    assert.equal(dryRun.sourceColumns, 287);
     assert.equal(dryRun.sourceRows, verifiedSourceRows);
     await assertDatabaseEmpty(database);
   } finally {

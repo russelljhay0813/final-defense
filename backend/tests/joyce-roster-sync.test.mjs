@@ -150,7 +150,7 @@ before(async () => {
      JOIN subjects s ON s.id = o.subjectId
      JOIN academicYears ay ON ay.id = o.academicYearId
      JOIN semesters sem ON sem.id = o.semesterId
-     WHERE o.facultyId = ?
+     WHERE o.facultyId = ? AND o.id NOT LIKE 'demo-joyce-offering-%'
      ORDER BY s.code`,
     [joyce.facultyId],
   );
@@ -206,7 +206,12 @@ test("Joyce's web and mobile faculty APIs share offerings and exact enrolled ros
   assert.ok(offerings.every((offering) => offering.academicYear === "2025-2026"));
   assert.ok(offerings.every((offering) => offering.semester === "First Semester"));
 
-  const assigned = await request("GET", "/api/faculty/offerings", undefined, joyceToken);
+  const assigned = await request(
+    "GET",
+    "/api/faculty/offerings?academicYear=2025-2026&semester=First%20Semester",
+    undefined,
+    joyceToken,
+  );
   assert.equal(assigned.status, 200, JSON.stringify(assigned.data));
   assert.deepEqual(
     assigned.data.map((offering) => offering.id).sort(),

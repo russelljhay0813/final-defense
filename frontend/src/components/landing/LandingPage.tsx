@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { ArrowDown, ArrowRight, Menu, X } from "lucide-react";
+import { fetchAnnouncements, type Announcement } from "@/lib/api";
 import "./landing-page.css";
 
 const navigationItems = [
@@ -34,6 +35,30 @@ const galleryImages = [
 
 export default function LandingPage() {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [announcementLoading, setAnnouncementLoading] = useState(true);
+  const [announcementError, setAnnouncementError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetchAnnouncements()
+      .then((items) => {
+        if (active) setAnnouncements(Array.isArray(items) ? items : []);
+      })
+      .catch((error) => {
+        if (active) {
+          setAnnouncementError(
+            error instanceof Error ? error.message : "Unable to load announcements.",
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setAnnouncementLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   return (
     <div className="landing-page">
@@ -123,6 +148,42 @@ export default function LandingPage() {
             </div>
           </div>
           <p className="landing-hero__caption">A community learning and celebrating together</p>
+        </section>
+
+        <section className="landing-announcements" aria-labelledby="announcements-title">
+          <div className="landing-announcements__inner">
+            <p className="landing-eyebrow">Latest updates</p>
+            <h2 id="announcements-title">PIAT Announcements</h2>
+            {announcementLoading && (
+              <p className="landing-announcements__message" role="status">
+                Loading announcements...
+              </p>
+            )}
+            {!announcementLoading && announcementError && (
+              <p className="landing-announcements__message" role="alert">
+                {announcementError}
+              </p>
+            )}
+            {!announcementLoading && !announcementError && announcements.length === 0 && (
+              <p className="landing-announcements__message">
+                No public announcements at this time.
+              </p>
+            )}
+            {!announcementLoading && !announcementError && announcements.length > 0 && (
+              <div className="landing-announcements__grid">
+                {announcements.slice(0, 6).map((announcement) => (
+                  <article className="landing-announcement" key={announcement.id}>
+                    <p className="landing-announcement__meta">
+                      {announcement.category || "general"}
+                      {announcement.datePosted ? ` - ${announcement.datePosted}` : ""}
+                    </p>
+                    <h3>{announcement.title}</h3>
+                    <p>{announcement.body}</p>
+                  </article>
+                ))}
+              </div>
+            )}
+          </div>
         </section>
 
         <section className="landing-about" id="about" aria-labelledby="about-title">

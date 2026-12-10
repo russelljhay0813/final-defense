@@ -19,7 +19,9 @@
     "seed:test:reset": "cd backend && npm run seed:test:reset",
     "audit:test": "cd backend && npm run audit:test",
     "seed:step1-demo": "cd backend && npm run seed:step1-demo",
-    "seed:faculty-history": "cd backend && npm run seed:faculty-history"
+    "seed:faculty-history": "cd backend && npm run seed:faculty-history",
+    "seed:joyce-history": "cd backend && npm run seed:joyce-history",
+    "backend:start:joyce-history-demo": "cd backend && npm run start:joyce-history-demo"
   },
   "dependencies": {
     "@cloudflare/vite-plugin": "^1.25.5",

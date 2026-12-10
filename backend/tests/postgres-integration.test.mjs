@@ -230,11 +230,20 @@ test("final PostgreSQL DDL creates the audited schema and corrected index", asyn
   );
   assert.deepEqual(counts, {
     tables: 32,
-    columns: 284,
+    columns: 292,
     foreign_keys: 52,
     checks: 29,
     named_indexes: 32,
   });
+
+  const gradeProvenanceColumn = await get(
+    adapter,
+    `SELECT is_nullable FROM information_schema.columns
+     WHERE table_schema = 'public'
+       AND table_name = 'grades'
+       AND column_name = 'syntheticMarker'`,
+  );
+  assert.equal(gradeProvenanceColumn.is_nullable, "YES");
 
   const activityLogTimestampType = await get(
     adapter,

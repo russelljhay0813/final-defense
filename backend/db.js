@@ -297,6 +297,7 @@ async function ensureGradeComponentSchema(db) {
   }
 
   if (hasLegacyUniqueIndex) {
+    const hasSyntheticMarker = await columnExists(db, "grades", "syntheticMarker");
     await run(
       db,
       `CREATE TABLE grades_migrated (
@@ -311,6 +312,7 @@ async function ensureGradeComponentSchema(db) {
         maxPoints REAL NOT NULL DEFAULT 100,
         status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft', 'submitted', 'finalized')),
         submittedAt INTEGER NOT NULL,
+        syntheticMarker TEXT,
         FOREIGN KEY (studentId) REFERENCES students(id) ON DELETE CASCADE,
         FOREIGN KEY (subjectOfferingId) REFERENCES subjectOfferings(id) ON DELETE CASCADE
       )`,
@@ -318,10 +320,10 @@ async function ensureGradeComponentSchema(db) {
     await run(
       db,
       `INSERT INTO grades_migrated
-        (id, studentId, subjectOfferingId, grade, remarks, period, type, component, maxPoints, status, submittedAt)
+        (id, studentId, subjectOfferingId, grade, remarks, period, type, component, maxPoints, status, submittedAt, syntheticMarker)
        SELECT id, studentId, subjectOfferingId, grade, remarks, period, type,
         CASE WHEN type IN ('activity', 'quiz', 'exam') THEN COALESCE(component, '1') ELSE component END,
-        100, status, submittedAt
+        100, status, submittedAt, ${hasSyntheticMarker ? "syntheticMarker" : "NULL"}
        FROM grades`,
     );
     await run(db, "DROP TABLE grades");
@@ -850,6 +852,10 @@ export async function initDb(db) {
       FOREIGN KEY (academicYearId) REFERENCES academicYears(id)
     )`,
   );
+  await addColumnIfMissing(db, "studentRegistrationApplications", "eligibilityStatus", "TEXT");
+  await addColumnIfMissing(db, "studentRegistrationApplications", "eligibilityReason", "TEXT");
+  await addColumnIfMissing(db, "studentRegistrationApplications", "decidedAt", "INTEGER");
+  await addColumnIfMissing(db, "studentRegistrationApplications", "decidedBy", "TEXT");
 
   // Faculty (teaching staff)
   await run(
@@ -957,11 +963,13 @@ export async function initDb(db) {
       maxPoints REAL NOT NULL DEFAULT 100,
       status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft', 'submitted', 'finalized')),
       submittedAt INTEGER NOT NULL,
+      syntheticMarker TEXT,
       FOREIGN KEY (studentId) REFERENCES students(id) ON DELETE CASCADE,
       FOREIGN KEY (subjectOfferingId) REFERENCES subjectOfferings(id) ON DELETE CASCADE
     )`,
   );
   await ensureGradeComponentSchema(db);
+  await addColumnIfMissing(db, "grades", "syntheticMarker", "TEXT");
 
   // Attendance
   await run(
@@ -1032,6 +1040,9 @@ export async function initDb(db) {
       datePosted TEXT
     )`,
   );
+  await addColumnIfMissing(db, "announcements", "status", "TEXT DEFAULT 'published'");
+  await addColumnIfMissing(db, "announcements", "publishAt", "INTEGER");
+  await addColumnIfMissing(db, "announcements", "archivedAt", "INTEGER");
 
   // Activity Logs
   await run(

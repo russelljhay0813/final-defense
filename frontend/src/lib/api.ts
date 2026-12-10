@@ -117,6 +117,7 @@ export interface SubjectOffering {
   yearLevel?: string;
   programName?: string | null;
   facultyName?: string;
+  enrolledStudentCount?: number;
 }
 
 export async function fetchSubjectOfferings(filters?: {
@@ -1026,6 +1027,12 @@ export async function deleteProgramApi(id: string): Promise<void> {
   });
 }
 
+export async function archiveProgramApi(id: string): Promise<Program> {
+  return request<Program>(`/api/programs/${encodeURIComponent(id)}/archive`, {
+    method: "PATCH",
+  });
+}
+
 // ---------- CURRICULUM ----------
 export interface CurriculumItem {
   id: string;
@@ -1310,6 +1317,32 @@ export async function bulkReenrollStudents(studentIds: string[]): Promise<{
     method: "POST",
     body: JSON.stringify({ studentIds }),
   });
+}
+
+export async function fetchRegistrarAcademicPerformance(
+  filters: {
+    academicYearId?: string;
+    semesterId?: string;
+    programId?: string;
+    status?: string;
+    search?: string;
+  } = {},
+) {
+  const params = new URLSearchParams();
+  Object.entries(filters).forEach(([key, value]) => {
+    if (value) params.set(key, value);
+  });
+  const suffix = params.size > 0 ? `?${params.toString()}` : "";
+  return request<{
+    summary: {
+      failingStudents: number;
+      failingSubjectRecords: number;
+      incompleteStudents: number;
+      pendingStudents: number;
+      noGradeStudents: number;
+    };
+    records: any[];
+  }>(`/api/registrar/academic-performance${suffix}`);
 }
 
 // ---------- RECORDS FINALIZATION ----------

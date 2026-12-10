@@ -20,7 +20,9 @@ let server;
 let facultyToken;
 let otherFacultyToken;
 let registrarToken;
+let adminToken;
 let offeringId;
+let provenanceOffering;
 
 function openDb() {
   return new sqlite3.Database(dbPath);
@@ -84,11 +86,27 @@ before(async () => {
     db,
     "SELECT id FROM users WHERE role='registrar' AND status='active' LIMIT 1",
   );
+  const admin = await get(
+    db,
+    "SELECT id FROM users WHERE role='admin' AND status='active' LIMIT 1",
+  );
   const offering = await get(db, "SELECT id FROM subjectOfferings WHERE facultyId=? LIMIT 1", [
     faculty.facultyId,
   ]);
+  provenanceOffering = await get(
+    db,
+    `SELECT o.id, f.userId AS facultyUserId, s.studentId AS studentIdHuman
+     FROM grades g
+     JOIN subjectOfferings o ON o.id = g.subjectOfferingId
+     JOIN faculty f ON f.id = o.facultyId
+     JOIN users u ON u.id = f.userId
+     JOIN students s ON s.id = g.studentId
+     WHERE g.syntheticMarker IS NOT NULL AND u.status = 'active'
+     ORDER BY g.submittedAt DESC
+     LIMIT 1`,
+  );
   await close(db);
-  assert.ok(faculty && registrar);
+  assert.ok(faculty && registrar && admin);
   if (!offering) {
     offeringId = "";
   } else {
@@ -96,6 +114,7 @@ before(async () => {
   }
   facultyToken = jwt.sign({ id: faculty.id, role: "faculty" }, secret);
   registrarToken = jwt.sign({ id: registrar.id, role: "registrar" }, secret);
+  adminToken = jwt.sign({ id: admin.id, role: "admin" }, secret);
   if (otherFaculty) {
     otherFacultyToken = jwt.sign({ id: otherFaculty.id, role: "faculty" }, secret);
   }
@@ -161,4 +180,43 @@ test("registrar can access gradebook export", async () => {
     registrarToken,
   );
   assert.equal(response.status, 200);
+});
+
+test("academic grade and gradebook APIs hide markers while admin audit retains provenance", async () => {
+  assert.ok(provenanceOffering, "the cleaned fixture includes provenance-tagged grades");
+
+  const gradeResponse = await request(
+    "GET",
+    `/api/grades?subjectOfferingId=${encodeURIComponent(provenanceOffering.id)}&studentId=${encodeURIComponent(provenanceOffering.studentIdHuman)}`,
+    undefined,
+    jwt.sign({ id: provenanceOffering.facultyUserId, role: "faculty" }, secret),
+  );
+  assert.equal(gradeResponse.status, 200);
+  const grades = gradeResponse.data.data;
+  assert.ok(grades.length > 0);
+  assert.ok(grades.every((grade) => !JSON.stringify(grade).includes("SYNTHETIC-DEMO")));
+  assert.ok(grades.every((grade) => !("syntheticMarker" in grade)));
+
+  const gradebookResponse = await request(
+    "GET",
+    `/api/gradebook/${encodeURIComponent(provenanceOffering.id)}/export`,
+    undefined,
+    jwt.sign({ id: provenanceOffering.facultyUserId, role: "faculty" }, secret),
+  );
+  assert.equal(gradebookResponse.status, 200);
+  assert.ok(gradebookResponse.data.rows.length > 0);
+  assert.ok(
+    gradebookResponse.data.rows.every((row) => !String(row.remarks).includes("SYNTHETIC-DEMO")),
+  );
+
+  assert.equal(
+    (await request("GET", "/api/admin/grade-provenance", undefined, facultyToken)).status,
+    403,
+  );
+  const auditResponse = await request("GET", "/api/admin/grade-provenance", undefined, adminToken);
+  assert.equal(auditResponse.status, 200);
+  assert.ok(auditResponse.data.length > 0);
+  assert.ok(
+    auditResponse.data.every((entry) => entry.syntheticMarker === "[SYNTHETIC-DEMO:JOYCE-HISTORY]"),
+  );
 });

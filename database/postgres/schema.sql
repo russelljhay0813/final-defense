@@ -74,7 +74,10 @@ CREATE TABLE public."announcements" (
   "authorName" TEXT,
   "authorRole" TEXT,
   "createdAt" BIGINT NOT NULL,
-  "datePosted" TEXT
+  "datePosted" TEXT,
+  "status" TEXT DEFAULT 'published',
+  "publishAt" BIGINT,
+  "archivedAt" BIGINT
 );
 
 CREATE TABLE public."studentCreationBatches" (
@@ -175,6 +178,10 @@ CREATE TABLE public."studentRegistrationApplications" (
   "semesterId" TEXT NOT NULL,
   "academicYearId" TEXT NOT NULL,
   "submittedAt" BIGINT NOT NULL,
+  "eligibilityStatus" TEXT,
+  "eligibilityReason" TEXT,
+  "decidedAt" BIGINT,
+  "decidedBy" TEXT,
   FOREIGN KEY ("studentId") REFERENCES public."students" ("id") ON DELETE CASCADE,
   FOREIGN KEY ("programId") REFERENCES public."programs" ("id") ON DELETE NO ACTION,
   FOREIGN KEY ("semesterId") REFERENCES public."semesters" ("id") ON DELETE NO ACTION,
@@ -250,6 +257,7 @@ CREATE TABLE public."grades" (
   "maxPoints" DOUBLE PRECISION NOT NULL DEFAULT 100,
   "status" TEXT NOT NULL DEFAULT 'draft' CHECK ("status" IN ('draft', 'submitted', 'finalized')),
   "submittedAt" BIGINT NOT NULL,
+  "syntheticMarker" TEXT,
   FOREIGN KEY ("studentId") REFERENCES public."students" ("id") ON DELETE CASCADE,
   FOREIGN KEY ("subjectOfferingId") REFERENCES public."subjectOfferings" ("id") ON DELETE CASCADE,
   CONSTRAINT "idx_grades_component_unique"

@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { Search, Eye, Pencil, Archive } from "lucide-react";
 import { getRegistrations, REGISTRATIONS_EVENT } from "@/lib/registrations-store";
-import { updateStudent, fetchEnrollments } from "@/lib/api";
+import { updateStudent, fetchEnrollments, fetchRegistrarAcademicPerformance } from "@/lib/api";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/dashboard/registrar/students")({
@@ -17,6 +17,14 @@ function RegistrarStudents() {
   const [selectedStudent, setSelectedStudent] = useState<any | null>(null);
   const [editMode, setEditMode] = useState(false);
   const [editForm, setEditForm] = useState<any>({});
+  const [performanceSummary, setPerformanceSummary] = useState({
+    failingStudents: 0,
+    failingSubjectRecords: 0,
+    incompleteStudents: 0,
+    pendingStudents: 0,
+    noGradeStudents: 0,
+  });
+  const [performanceRecords, setPerformanceRecords] = useState<any[]>([]);
 
   const loadStudents = async () => {
     try {
@@ -36,9 +44,20 @@ function RegistrarStudents() {
     }
   };
 
+  const loadPerformance = async () => {
+    try {
+      const data = await fetchRegistrarAcademicPerformance();
+      setPerformanceSummary(data.summary);
+      setPerformanceRecords(data.records);
+    } catch {
+      // Keep the page usable if the performance endpoint is temporarily unavailable.
+    }
+  };
+
   useEffect(() => {
     loadStudents();
     loadEnrollments();
+    loadPerformance();
     const onChange = () => loadStudents();
     window.addEventListener(REGISTRATIONS_EVENT, onChange);
     window.addEventListener("storage", onChange);
@@ -115,6 +134,21 @@ function RegistrarStudents() {
         <p className="text-sm text-muted-foreground">
           Review newly approved registrations and manage enrolled students.
         </p>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+        {[
+          ["Students with failing grades", performanceSummary.failingStudents],
+          ["Failing subject records", performanceSummary.failingSubjectRecords],
+          ["Incomplete grades", performanceSummary.incompleteStudents],
+          ["Pending grades", performanceSummary.pendingStudents],
+          ["No grade recorded", performanceSummary.noGradeStudents],
+        ].map(([label, value]) => (
+          <div key={String(label)} className="rounded-xl border bg-card p-3 shadow-sm">
+            <p className="text-xs text-muted-foreground">{label}</p>
+            <p className="mt-1 text-2xl font-bold text-foreground">{value}</p>
+          </div>
+        ))}
       </div>
 
       <div className="relative max-w-md">
@@ -337,6 +371,41 @@ function RegistrarStudents() {
                     </>
                   )}
                 </div>
+                {!editMode && (
+                  <div className="col-span-2 mt-2 rounded-lg border p-3">
+                    <p className="mb-2 text-xs font-medium text-muted-foreground">
+                      Academic Performance
+                    </p>
+                    {performanceRecords.filter(
+                      (record) => record.studentId === selectedStudent.studentId,
+                    ).length === 0 ? (
+                      <p className="text-xs text-muted-foreground">
+                        No academic grade records found.
+                      </p>
+                    ) : (
+                      <div className="space-y-2">
+                        {performanceRecords
+                          .filter((record) => record.studentId === selectedStudent.studentId)
+                          .slice(0, 12)
+                          .map((record) => (
+                            <div
+                              key={record.enrollmentId}
+                              className="flex items-center justify-between gap-3 text-xs"
+                            >
+                              <span>
+                                {record.subjectCode} - {record.subjectName} ({record.academicYear},{" "}
+                                {record.semester})
+                              </span>
+                              <span className="font-medium">
+                                {record.grade === null ? "No Grade" : record.grade} -{" "}
+                                {record.remark}
+                              </span>
+                            </div>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
             <div className="mt-6 flex justify-end gap-2">

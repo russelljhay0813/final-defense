@@ -24,6 +24,7 @@ import {
   isValidYearLevel,
   PASSING_THRESHOLD,
 } from "./academic-rules.js";
+import { extractSyntheticGradeProvenance } from "./grades/provenance.js";
 
 const app = express();
 const PORT = Number(process.env.PORT || 4000);
@@ -767,6 +768,14 @@ function requireJwtRole(...allowedRoles) {
   return requireRole(...allowedRoles);
 }
 
+function withoutSyntheticGradeProvenance(row) {
+  const { markers, remark } = extractSyntheticGradeProvenance(row.remarks);
+  const publicRow = { ...row };
+  delete publicRow.syntheticMarker;
+  if (markers.length) publicRow.remarks = remark || getGradeRemark(row.grade);
+  return publicRow;
+}
+
 function requireSelfOrRole(resourceParamName, ...allowedRoles) {
   const authenticate = requireRole("student", ...allowedRoles);
   return (req, res, next) => {
@@ -1382,8 +1391,14 @@ app.get(
 app.get("/api/faculty/offerings", requireJwtRole("faculty"), async (req, res) => {
   const academicYear = req.query.academicYear ? String(req.query.academicYear) : null;
   const semester = req.query.semester ? String(req.query.semester) : null;
+  const currentContext = await getCurrentAcademicContext();
+  const enrollmentCountFilter = currentContext
+    ? "(e.status='enrolled' OR (e.status='completed' AND (o.academicYearId<>? OR o.semesterId<>?)))"
+    : "e.status='enrolled'";
   let termWhere = "";
-  const params = [req.userContext.userId];
+  const params = currentContext
+    ? [currentContext.academicYear.id, currentContext.semester.id, req.userContext.userId]
+    : [req.userContext.userId];
   if (academicYear) {
     termWhere += " AND a.code = ?";
     params.push(academicYear);
@@ -1402,7 +1417,8 @@ app.get("/api/faculty/offerings", requireJwtRole("faculty"), async (req, res) =>
        sec.name AS sectionName, sec.yearLevel,
        p.name AS programName,
        u.firstName || ' ' || u.lastName AS facultyName,
-       (SELECT COUNT(*) FROM enrollments e WHERE e.subjectOfferingId = o.id AND e.status = 'enrolled') AS enrolledStudentCount
+       (SELECT COUNT(*) FROM enrollments e
+        WHERE e.subjectOfferingId=o.id AND ${enrollmentCountFilter}) AS enrolledStudentCount
      FROM subjectOfferings o
      JOIN subjects s ON s.id = o.subjectId
      JOIN academicYears a ON a.id = o.academicYearId
@@ -3346,14 +3362,28 @@ app.get(
      ORDER BY g.submittedAt DESC`,
       params,
     );
-    const enrichedRows = rows.map((row) => ({
-      ...row,
-      remarks: row.remarks || getGradeRemark(row.grade),
-      passingThreshold: PASSING_THRESHOLD,
-    }));
+    const enrichedRows = rows.map((row) => {
+      const publicRow = withoutSyntheticGradeProvenance(row);
+      return {
+        ...publicRow,
+        remarks: publicRow.remarks || getGradeRemark(row.grade),
+        passingThreshold: PASSING_THRESHOLD,
+      };
+    });
     res.json(paginateResults(enrichedRows, req.query.page, req.query.limit));
   },
 );
+
+app.get("/api/admin/grade-provenance", requireRole("admin"), async (_req, res) => {
+  const rows = await all(
+    db,
+    `SELECT id AS gradeId, syntheticMarker
+     FROM grades
+     WHERE syntheticMarker IS NOT NULL
+     ORDER BY id`,
+  );
+  res.json(rows);
+});
 
 app.post("/api/grades", requireRole("admin", "faculty"), async (req, res) => {
   const {
@@ -3450,7 +3480,7 @@ app.post("/api/grades", requireRole("admin", "faculty"), async (req, res) => {
       `${studentId} / ${subjectOfferingId} = ${grade}`,
       req.userContext.role,
     );
-    return res.json(updated);
+    return res.json(withoutSyntheticGradeProvenance(updated));
   }
 
   const entry = {
@@ -3607,14 +3637,9 @@ app.get(
             : Math.round(computedFinal * 100) / 100;
       const activeStatuses = entries.filter((entry) => entry.status !== "draft");
       const remark =
-        activeStatuses.find((entry) => entry.remarks)?.remarks ||
-        (finalGrade === null
-          ? "Missing"
-          : finalGrade < 0 || finalGrade > 100
-            ? "Invalid"
-            : finalGrade >= 75
-              ? "Passed"
-              : "Failed");
+        activeStatuses
+          .map((entry) => extractSyntheticGradeProvenance(entry.remarks).remark)
+          .find(Boolean) || getGradeRemark(finalGrade);
       const components = {};
       for (const period of ["prelim", "midterm", "final"]) {
         for (const type of ["activity", "quiz", "exam"]) {
@@ -4954,10 +4979,51 @@ app.put("/api/programs/:id", requireRole("admin", "registrar"), async (req, res)
   res.json(updated);
 });
 
-app.delete("/api/programs/:id", requireRole("admin", "registrar"), async (req, res) => {
+app.delete("/api/programs/:id", requireRole("admin"), async (req, res) => {
   const { id } = req.params;
+  const existing = await get(db, "SELECT id, name, status FROM programs WHERE id = ?", [id]);
+  if (!existing) return res.status(404).json({ error: "Program not found" });
+
+  const dependencies = await get(
+    db,
+    `SELECT
+       (SELECT COUNT(*) FROM curriculum WHERE programId = ?) AS curriculumCount,
+       (SELECT COUNT(*) FROM sections WHERE programId = ?) AS sectionCount,
+       (SELECT COUNT(*) FROM studentRegistrationApplications WHERE programId = ?) AS applicationCount
+     `,
+    [id, id, id],
+  );
+  const dependencyCount =
+    Number(dependencies?.curriculumCount || 0) +
+    Number(dependencies?.sectionCount || 0) +
+    Number(dependencies?.applicationCount || 0);
+  if (dependencyCount > 0) {
+    return res.status(409).json({
+      error: "Program cannot be deleted because it has academic dependencies.",
+      dependencies: {
+        curriculum: Number(dependencies.curriculumCount || 0),
+        sections: Number(dependencies.sectionCount || 0),
+        applications: Number(dependencies.applicationCount || 0),
+      },
+      action: "archive",
+    });
+  }
+
+  await run(db, "DELETE FROM programs WHERE id = ?", [id]);
+  res.json({ deleted: true, id });
+});
+
+app.patch("/api/programs/:id/archive", requireRole("admin"), async (req, res) => {
+  const { id } = req.params;
+  const existing = await get(db, "SELECT id, name, status FROM programs WHERE id = ?", [id]);
+  if (!existing) return res.status(404).json({ error: "Program not found" });
   await run(db, "UPDATE programs SET status = 'archived' WHERE id = ?", [id]);
-  res.status(204).end();
+  const archived = await get(
+    db,
+    "SELECT id, name, description, durationYears, status, createdAt FROM programs WHERE id = ?",
+    [id],
+  );
+  res.json(archived);
 });
 
 // ---------------------------------------------------------------------
@@ -5317,15 +5383,19 @@ app.get(
     const placeholders = audiences.map(() => "?").join(", ");
     const rows = await all(
       db,
-      `SELECT * FROM announcements WHERE audience IN (${placeholders}) ORDER BY createdAt DESC`,
-      audiences,
+      `SELECT * FROM announcements
+       WHERE audience IN (${placeholders})
+         AND COALESCE(status, 'published') = 'published'
+         AND (publishAt IS NULL OR publishAt <= ?)
+       ORDER BY createdAt DESC`,
+      [...audiences, Date.now()],
     );
     res.json(rows);
   },
 );
 
-app.post("/api/announcements", requireRole("admin", "registrar"), async (req, res) => {
-  const { title, body, category, audience, subjectId, authorName, authorRole } = req.body;
+app.post("/api/announcements", requireRole("admin"), async (req, res) => {
+  const { title, body, category, audience, subjectId, authorName, authorRole, status, publishAt } = req.body;
   if (!title || !body) {
     return res.status(400).json({ error: "title and body are required" });
   }
@@ -5351,10 +5421,12 @@ app.post("/api/announcements", requireRole("admin", "registrar"), async (req, re
     authorRole: authorRole || "admin",
     createdAt: Date.now(),
     datePosted: new Date().toISOString().split("T")[0],
+    status: status === "draft" ? "draft" : "published",
+    publishAt: publishAt ? Number(publishAt) : Date.now(),
   };
   await run(
     db,
-    "INSERT INTO announcements (id, title, body, category, audience, subjectId, pinned, authorName, authorRole, createdAt, datePosted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO announcements (id, title, body, category, audience, subjectId, pinned, authorName, authorRole, createdAt, datePosted, status, publishAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     [
       announcement.id,
       announcement.title,
@@ -5367,12 +5439,14 @@ app.post("/api/announcements", requireRole("admin", "registrar"), async (req, re
       announcement.authorRole,
       announcement.createdAt,
       announcement.datePosted,
+      announcement.status,
+      announcement.publishAt,
     ],
   );
   res.status(201).json(announcement);
 });
 
-app.put("/api/announcements/:id", requireRole("admin", "registrar"), async (req, res) => {
+app.put("/api/announcements/:id", requireRole("admin"), async (req, res) => {
   const existing = await get(db, "SELECT * FROM announcements WHERE id = ?", [req.params.id]);
   if (!existing) return res.status(404).json({ error: "Announcement not found" });
   const category = req.body.category ?? existing.category;
@@ -5389,23 +5463,40 @@ app.put("/api/announcements/:id", requireRole("admin", "registrar"), async (req,
   const title = req.body.title !== undefined ? String(req.body.title).trim() : existing.title;
   const body = req.body.body !== undefined ? String(req.body.body).trim() : existing.body;
   if (!title || !body) return res.status(400).json({ error: "title and body are required" });
+  const status =
+    req.body.status !== undefined
+      ? ["draft", "published", "archived"].includes(String(req.body.status))
+        ? String(req.body.status)
+        : existing.status
+      : existing.status;
+  const publishAt =
+    req.body.publishAt !== undefined ? Number(req.body.publishAt) : existing.publishAt;
   await run(
     db,
-    "UPDATE announcements SET title = ?, body = ?, category = ?, audience = ? WHERE id = ?",
-    [title, body, category, audience, req.params.id],
+    "UPDATE announcements SET title = ?, body = ?, category = ?, audience = ?, status = ?, publishAt = ?, archivedAt = ? WHERE id = ?",
+    [
+      title,
+      body,
+      category,
+      audience,
+      status,
+      publishAt,
+      status === "archived" ? Date.now() : null,
+      req.params.id,
+    ],
   );
   const updated = await get(db, "SELECT * FROM announcements WHERE id = ?", [req.params.id]);
   res.json(updated);
 });
 
-app.delete("/api/announcements", requireRole("admin", "registrar"), async (req, res) => {
+app.delete("/api/announcements", requireRole("admin"), async (req, res) => {
   const id = req.query.id ? String(req.query.id) : null;
   if (!id) return res.status(400).json({ error: "Announcement id is required" });
   await run(db, "DELETE FROM announcements WHERE id = ?", [id]);
   res.status(204).end();
 });
 
-app.patch("/api/announcements/:id/pin", requireRole("admin", "registrar"), async (req, res) => {
+app.patch("/api/announcements/:id/pin", requireRole("admin"), async (req, res) => {
   const { id } = req.params;
   const existing = await get(db, "SELECT * FROM announcements WHERE id = ?", [id]);
   if (!existing) return res.status(404).json({ error: "Announcement not found" });
@@ -5711,6 +5802,109 @@ async function getStudentEnrollmentSummary(currentContext) {
     Object.entries(counts || {}).map(([key, value]) => [key, Number(value || 0)]),
   );
 }
+
+app.get(
+  "/api/registrar/academic-performance",
+  requireRole("admin", "registrar"),
+  async (req, res) => {
+    const academicYearId = req.query.academicYearId ? String(req.query.academicYearId) : null;
+    const semesterId = req.query.semesterId ? String(req.query.semesterId) : null;
+    const programId = req.query.programId ? String(req.query.programId) : null;
+    const gradeStatus = req.query.status ? String(req.query.status).toLowerCase() : null;
+    const search = req.query.search ? String(req.query.search).trim().toLowerCase() : "";
+
+    const params = [];
+    const filters = ["1 = 1"];
+    if (academicYearId) {
+      filters.push("ay.id = ?");
+      params.push(academicYearId);
+    }
+    if (semesterId) {
+      filters.push("sem.id = ?");
+      params.push(semesterId);
+    }
+    if (programId) {
+      filters.push("p.id = ?");
+      params.push(programId);
+    }
+    if (search) {
+      filters.push("(LOWER(s.studentId) LIKE ? OR LOWER(s.firstName) LIKE ? OR LOWER(s.lastName) LIKE ? OR LOWER(sub.code) LIKE ? OR LOWER(sub.title) LIKE ?)");
+      const term = `%${search}%`;
+      params.push(term, term, term, term, term);
+    }
+
+    const records = await all(
+      db,
+      `SELECT e.id AS enrollmentId, s.id AS studentUuid, s.studentId, s.firstName, s.lastName,
+              p.id AS programId, p.name AS program, sec.yearLevel,
+              ay.id AS academicYearId, ay.code AS academicYear, sem.id AS semesterId, sem.name AS semester,
+              sub.id AS subjectId, sub.code AS subjectCode, sub.title AS subjectName,
+              u.firstName || ' ' || u.lastName AS facultyName,
+              g.id AS gradeId, g.grade, g.remarks, g.status AS gradeStatus, g.period,
+              g.submittedAt
+       FROM enrollments e
+       JOIN students s ON s.id = e.studentId
+       JOIN subjectOfferings o ON o.id = e.subjectOfferingId
+       JOIN subjects sub ON sub.id = o.subjectId
+       JOIN academicYears ay ON ay.id = o.academicYearId
+       JOIN semesters sem ON sem.id = o.semesterId
+       JOIN sections sec ON sec.id = o.sectionId
+       JOIN programs p ON p.id = sec.programId
+       LEFT JOIN faculty f ON f.id = o.facultyId
+       LEFT JOIN users u ON u.id = f.userId
+       LEFT JOIN grades g ON g.studentId = e.studentId
+         AND g.subjectOfferingId = e.subjectOfferingId
+         AND g.type = 'overall'
+       WHERE ${filters.join(" AND ")}
+       ORDER BY ay.code DESC, sem.sequence, s.lastName, s.firstName, sub.code`,
+      params,
+    );
+
+    const normalized = records.map((record) => {
+      const numeric = record.grade === null || record.grade === undefined ? null : Number(record.grade);
+      let status = "no_grade";
+      if (numeric !== null && Number.isFinite(numeric)) {
+        if (record.gradeStatus === "finalized") status = numeric >= 75 ? "passed" : "failed";
+        else if (record.gradeStatus === "draft") status = "incomplete";
+        else status = "pending";
+      } else if (record.gradeStatus === "draft") {
+        status = "incomplete";
+      } else if (record.gradeStatus === "submitted") {
+        status = "pending";
+      }
+      return {
+        ...record,
+        grade: numeric,
+        gradeStatus,
+        status,
+        remark:
+          status === "passed"
+            ? "Passed"
+            : status === "failed"
+              ? "Failed"
+              : status === "incomplete"
+                ? "Incomplete"
+                : status === "pending"
+                  ? "Pending"
+                  : "No Grade Recorded",
+      };
+    });
+    const filtered =
+      gradeStatus
+        ? normalized.filter((record) => record.status === gradeStatus)
+        : normalized;
+    const failingRecords = normalized.filter((record) => record.status === "failed");
+    const summary = {
+      failingStudents: new Set(failingRecords.map((record) => record.studentUuid)).size,
+      failingSubjectRecords: failingRecords.length,
+      incompleteStudents: new Set(normalized.filter((record) => record.status === "incomplete").map((record) => record.studentUuid)).size,
+      pendingStudents: new Set(normalized.filter((record) => record.status === "pending").map((record) => record.studentUuid)).size,
+      noGradeStudents: new Set(normalized.filter((record) => record.status === "no_grade").map((record) => record.studentUuid)).size,
+    };
+
+    res.json({ summary, records: filtered });
+  },
+);
 
 app.get("/api/dashboard/registrar", requireRole("admin", "registrar"), async (req, res) => {
   const pendingApplications = await get(

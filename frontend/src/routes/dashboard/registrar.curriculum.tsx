@@ -11,6 +11,7 @@ import {
   createProgram,
   updateProgramApi,
   deleteProgramApi,
+  archiveProgramApi,
   fetchCurriculum,
   createCurriculumItem,
   deleteCurriculumItem,
@@ -128,13 +129,20 @@ function RegistrarCurriculum() {
   };
 
   const handleArchiveProgram = async (id: string) => {
-    if (!confirm("Archive this program?")) return;
+    if (!confirm("Delete this unused program, or archive it if it has academic history?")) return;
     try {
       await deleteProgramApi(id);
-      toast.success("Program archived");
+      toast.success("Program deleted");
       loadPrograms();
     } catch (err: any) {
-      toast.error(err?.message || "Failed to archive program");
+      if (String(err?.message || "").includes("academic dependencies")) {
+        if (!confirm("This program has academic dependencies. Archive it instead?")) return;
+        await archiveProgramApi(id);
+        toast.success("Program archived");
+        loadPrograms();
+      } else {
+        toast.error(err?.message || "Failed to delete or archive program");
+      }
     }
   };
 
@@ -269,7 +277,7 @@ function RegistrarCurriculum() {
                       onClick={() => handleArchiveProgram(program.id)}
                       className="rounded-lg bg-destructive/10 px-2 py-1 text-xs font-medium text-destructive hover:bg-destructive/20"
                     >
-                      <Trash2 className="h-3.5 w-3.5 inline mr-1" /> Archive
+                      <Trash2 className="h-3.5 w-3.5 inline mr-1" /> Delete / Archive
                     </button>
                   </div>
                 </div>
