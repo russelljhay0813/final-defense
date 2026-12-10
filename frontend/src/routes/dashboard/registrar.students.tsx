@@ -260,7 +260,7 @@ function RegistrarStudents() {
 
       {(selectedStudent || editMode) && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
+          className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/50 p-4"
           onClick={() => {
             setSelectedStudent(null);
             setEditMode(false);
@@ -269,7 +269,7 @@ function RegistrarStudents() {
           <motion.div
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
-            className="w-full max-w-lg rounded-xl bg-card p-6 shadow-lg"
+            className="my-auto max-h-[90vh] w-full max-w-3xl overflow-y-auto overscroll-contain rounded-xl bg-card p-6 shadow-lg"
             onClick={(e) => e.stopPropagation()}
           >
             <h2 className="font-heading text-lg font-bold text-foreground mb-4">
