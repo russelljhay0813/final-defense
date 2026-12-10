@@ -47,6 +47,7 @@ test("panel academic populations and 2026-2027 empty state are exact", async () 
        FROM academicYears ay
        LEFT JOIN subjectOfferings o ON o.academicYearId = ay.id
        LEFT JOIN enrollments e ON e.subjectOfferingId = o.id
+         AND e.status IN ('enrolled', 'completed')
        WHERE ay.code IN ('2024-2025', '2025-2026', '2026-2027')
        GROUP BY ay.code`,
     );

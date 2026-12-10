@@ -390,15 +390,27 @@ function RegistrarStudents() {
                           .map((record) => (
                             <div
                               key={record.enrollmentId}
-                              className="flex items-center justify-between gap-3 text-xs"
+                              className="grid gap-1 rounded-md border p-2 text-xs"
                             >
                               <span>
                                 {record.subjectCode} - {record.subjectName} ({record.academicYear},{" "}
                                 {record.semester})
                               </span>
+                              <span className="text-muted-foreground">
+                                Prelim: {record.prelimGrade ?? "—"} | Midterm:{" "}
+                                {record.midtermGrade ?? "—"} | Final: {record.finalGrade ?? "—"} |
+                                Overall: {record.grade ?? "—"} | Faculty:{" "}
+                                {record.facultyName || "Not assigned"}
+                              </span>
                               <span className="font-medium">
-                                {record.grade === null ? "No Grade" : record.grade} -{" "}
-                                {record.remark}
+                                {record.remark} |{" "}
+                                {record.gradeStatus === "finalized"
+                                  ? "Finalized"
+                                  : record.gradeStatus === "submitted"
+                                    ? "Submitted"
+                                    : record.gradeStatus === "draft"
+                                      ? "Draft"
+                                      : "No grade status"}
                               </span>
                             </div>
                           ))}

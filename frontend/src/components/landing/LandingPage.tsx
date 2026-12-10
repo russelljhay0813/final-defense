@@ -41,22 +41,38 @@ export default function LandingPage() {
 
   useEffect(() => {
     let active = true;
-    fetchAnnouncements()
-      .then((items) => {
-        if (active) setAnnouncements(Array.isArray(items) ? items : []);
-      })
-      .catch((error) => {
-        if (active) {
-          setAnnouncementError(
-            error instanceof Error ? error.message : "Unable to load announcements.",
-          );
-        }
-      })
-      .finally(() => {
-        if (active) setAnnouncementLoading(false);
-      });
+    const loadAnnouncements = () => {
+      fetchAnnouncements()
+        .then((items) => {
+          if (active) {
+            setAnnouncements(Array.isArray(items) ? items : []);
+            setAnnouncementError(null);
+          }
+        })
+        .catch((error) => {
+          if (active) {
+            setAnnouncementError(
+              error instanceof Error ? error.message : "Unable to load announcements.",
+            );
+          }
+        })
+        .finally(() => {
+          if (active) setAnnouncementLoading(false);
+        });
+    };
+
+    loadAnnouncements();
+    const intervalId = window.setInterval(loadAnnouncements, 30000);
+    const refreshOnFocus = () => {
+      if (document.visibilityState === "visible") loadAnnouncements();
+    };
+    document.addEventListener("visibilitychange", refreshOnFocus);
+    window.addEventListener("focus", refreshOnFocus);
     return () => {
       active = false;
+      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", refreshOnFocus);
+      window.removeEventListener("focus", refreshOnFocus);
     };
   }, []);
 

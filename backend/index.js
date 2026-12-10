@@ -4695,7 +4695,7 @@ app.post("/api/students/reenroll/bulk", requireRole("admin", "registrar"), async
 
 app.post(
   "/api/students/:studentId/reenroll",
-  requireRole("admin", "registrar"),
+  requireSelfOrRole("studentId", "admin", "registrar"),
   async (req, res) => {
     const { studentId } = req.params;
     const requestedOfferingIds = Array.isArray(req.body?.offeringIds)
@@ -5386,6 +5386,7 @@ app.get(
       `SELECT * FROM announcements
        WHERE audience IN (${placeholders})
          AND COALESCE(status, 'published') = 'published'
+         AND archivedAt IS NULL
          AND (publishAt IS NULL OR publishAt <= ?)
        ORDER BY createdAt DESC`,
       [...audiences, Date.now()],
@@ -5810,6 +5811,9 @@ app.get(
     const academicYearId = req.query.academicYearId ? String(req.query.academicYearId) : null;
     const semesterId = req.query.semesterId ? String(req.query.semesterId) : null;
     const programId = req.query.programId ? String(req.query.programId) : null;
+    const yearLevel = req.query.yearLevel ? String(req.query.yearLevel) : null;
+    const subjectId = req.query.subjectId ? String(req.query.subjectId) : null;
+    const studentId = req.query.studentId ? String(req.query.studentId) : null;
     const gradeStatus = req.query.status ? String(req.query.status).toLowerCase() : null;
     const search = req.query.search ? String(req.query.search).trim().toLowerCase() : "";
 
@@ -5827,6 +5831,18 @@ app.get(
       filters.push("p.id = ?");
       params.push(programId);
     }
+    if (yearLevel) {
+      filters.push("sec.yearLevel = ?");
+      params.push(yearLevel);
+    }
+    if (subjectId) {
+      filters.push("sub.id = ?");
+      params.push(subjectId);
+    }
+    if (studentId) {
+      filters.push("(s.id = ? OR s.studentId = ?)");
+      params.push(studentId, studentId);
+    }
     if (search) {
       filters.push("(LOWER(s.studentId) LIKE ? OR LOWER(s.firstName) LIKE ? OR LOWER(s.lastName) LIKE ? OR LOWER(sub.code) LIKE ? OR LOWER(sub.title) LIKE ?)");
       const term = `%${search}%`;
@@ -5841,7 +5857,16 @@ app.get(
               sub.id AS subjectId, sub.code AS subjectCode, sub.title AS subjectName,
               u.firstName || ' ' || u.lastName AS facultyName,
               g.id AS gradeId, g.grade, g.remarks, g.status AS gradeStatus, g.period,
-              g.submittedAt
+              g.submittedAt,
+              (SELECT pg.grade FROM grades pg
+               WHERE pg.studentId = e.studentId AND pg.subjectOfferingId = e.subjectOfferingId
+                 AND pg.period = 'prelim' AND pg.type = 'overall' LIMIT 1) AS prelimGrade,
+              (SELECT mg.grade FROM grades mg
+               WHERE mg.studentId = e.studentId AND mg.subjectOfferingId = e.subjectOfferingId
+                 AND mg.period = 'midterm' AND mg.type = 'overall' LIMIT 1) AS midtermGrade,
+              (SELECT fg.grade FROM grades fg
+               WHERE fg.studentId = e.studentId AND fg.subjectOfferingId = e.subjectOfferingId
+                 AND fg.period = 'final' AND fg.type = 'overall' LIMIT 1) AS finalGrade
        FROM enrollments e
        JOIN students s ON s.id = e.studentId
        JOIN subjectOfferings o ON o.id = e.subjectOfferingId
@@ -5862,6 +5887,9 @@ app.get(
 
     const normalized = records.map((record) => {
       const numeric = record.grade === null || record.grade === undefined ? null : Number(record.grade);
+      const prelimGrade = record.prelimGrade == null ? null : Number(record.prelimGrade);
+      const midtermGrade = record.midtermGrade == null ? null : Number(record.midtermGrade);
+      const finalGrade = record.finalGrade == null ? null : Number(record.finalGrade);
       let status = "no_grade";
       if (numeric !== null && Number.isFinite(numeric)) {
         if (record.gradeStatus === "finalized") status = numeric >= 75 ? "passed" : "failed";
@@ -5875,6 +5903,9 @@ app.get(
       return {
         ...record,
         grade: numeric,
+        prelimGrade,
+        midtermGrade,
+        finalGrade,
         gradeStatus,
         status,
         remark:

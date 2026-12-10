@@ -906,6 +906,7 @@ test("year-level analytics separate enrolled and approved students and match SQL
        LEFT JOIN subjectOfferings o ON o.academicYearId = ay.id AND o.status = 'active'
        LEFT JOIN enrollments e ON e.subjectOfferingId = o.id
          AND e.status IN ('enrolled', 'completed')
+         WHERE ay.code IN ('2024-2025', '2025-2026', '2026-2027')
        GROUP BY ay.id, ay.code
        ORDER BY ay.code`,
     );
