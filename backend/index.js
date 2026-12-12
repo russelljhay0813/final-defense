@@ -4054,9 +4054,15 @@ app.post("/api/student-requests", requireRole("student"), async (req, res) => {
   if (!student || (identity.studentId && student.studentId !== identity.studentId)) {
     return res.status(403).json({ error: "Student account not found" });
   }
-  const { requestTypeId, purpose, details } = req.body || {};
+  const { requestTypeId, purpose, details, subject, academicYear } = req.body || {};
   if (!requestTypeId || !String(requestTypeId).trim()) {
     return res.status(400).json({ error: "Request type is required" });
+  }
+  if (!String(purpose || "").trim()) {
+    return res.status(400).json({ error: "Request reason is required" });
+  }
+  if (String(purpose).length > 2000 || String(details || "").length > 10000) {
+    return res.status(400).json({ error: "Request content exceeds the allowed length" });
   }
   const requestType = await get(
     db,
@@ -4077,18 +4083,32 @@ app.post("/api/student-requests", requireRole("student"), async (req, res) => {
 
   const id = crypto.randomUUID();
   const now = Date.now();
+  const referenceNumber = `PIAT-REQ-${new Date(now).getUTCFullYear()}-${crypto.randomUUID().toUpperCase()}`;
+  const application = await get(
+    db,
+    `SELECT ay.code AS academicYear
+       FROM studentRegistrationApplications application
+       LEFT JOIN academicYears ay ON ay.id = application.academicYearId
+       WHERE application.studentId = ?`,
+    [student.id],
+  );
+  const savedAcademicYear = String(academicYear || application?.academicYear || "").trim();
   await withTransaction(db, async () => {
     await run(
       db,
       `INSERT INTO studentRequests
-         (id, studentId, requestTypeId, details, purpose, status, submittedAt, updatedAt)
-         VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)`,
+         (id, studentId, requestTypeId, details, purpose, referenceNumber, subject, academicYear,
+          status, submittedAt, updatedAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
       [
         id,
         student.id,
         requestTypeId,
         details ? String(details).trim() : null,
         purpose ? String(purpose).trim() : null,
+        referenceNumber,
+        subject ? String(subject).trim() : null,
+        savedAcademicYear || null,
         now,
         now,
       ],
@@ -4103,9 +4123,14 @@ app.post("/api/student-requests", requireRole("student"), async (req, res) => {
   });
   const created = await get(
     db,
-    `SELECT r.*, rt.code AS requestTypeCode, rt.name AS requestTypeName
+    `SELECT r.*, rt.code AS requestTypeCode, rt.name AS requestTypeName,
+            s.studentId AS studentNumber, s.firstName, s.middleName, s.lastName, s.suffix,
+            p.name AS programName, application.yearLevel
        FROM studentRequests r
        JOIN studentRequestTypes rt ON rt.id = r.requestTypeId
+       JOIN students s ON s.id = r.studentId
+       LEFT JOIN studentRegistrationApplications application ON application.studentId = s.id
+       LEFT JOIN programs p ON p.id = application.programId
        WHERE r.id = ?`,
     [id],
   );
@@ -4128,6 +4153,9 @@ app.get("/api/student-requests", requireRole("student", "admin", "registrar"), a
 
   const status = req.query.status ? String(req.query.status) : null;
   const requestTypeId = req.query.requestTypeId ? String(req.query.requestTypeId) : null;
+  const academicYear = req.query.academicYear
+    ? String(req.query.academicYear).trim().toLowerCase()
+    : null;
   const search = req.query.search ? String(req.query.search).trim().toLowerCase() : null;
   let where = "1=1";
   const params = [];
@@ -4143,19 +4171,26 @@ app.get("/api/student-requests", requireRole("student", "admin", "registrar"), a
     where += " AND r.requestTypeId = ?";
     params.push(requestTypeId);
   }
+  if (academicYear) {
+    where += " AND LOWER(COALESCE(r.academicYear, '')) = ?";
+    params.push(academicYear);
+  }
   if (search) {
     where +=
-      " AND (LOWER(s.studentId) LIKE ? OR LOWER(s.firstName) LIKE ? OR LOWER(s.lastName) LIKE ? OR LOWER(rt.name) LIKE ?)";
-    params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
+      " AND (LOWER(s.studentId) LIKE ? OR LOWER(s.firstName || ' ' || COALESCE(s.middleName, '') || ' ' || s.lastName) LIKE ?)";
+    params.push(`%${search}%`, `%${search}%`);
   }
 
   const rows = await all(
     db,
     `SELECT r.*, rt.code AS requestTypeCode, rt.name AS requestTypeName,
-              s.studentId AS studentNumber, s.firstName, s.middleName, s.lastName
+              s.studentId AS studentNumber, s.firstName, s.middleName, s.lastName, s.suffix,
+              p.name AS programName, application.yearLevel
        FROM studentRequests r
        JOIN studentRequestTypes rt ON rt.id = r.requestTypeId
        JOIN students s ON s.id = r.studentId
+       LEFT JOIN studentRegistrationApplications application ON application.studentId = s.id
+       LEFT JOIN programs p ON p.id = application.programId
        WHERE ${where}
        ORDER BY r.submittedAt DESC`,
     params,
@@ -4170,16 +4205,21 @@ app.get(
     const request = await get(
       db,
       `SELECT r.*, rt.code AS requestTypeCode, rt.name AS requestTypeName,
-              s.studentId AS studentNumber, s.firstName, s.middleName, s.lastName
+              s.studentId AS studentNumber, s.firstName, s.middleName, s.lastName, s.suffix,
+              p.name AS programName, application.yearLevel
        FROM studentRequests r
        JOIN studentRequestTypes rt ON rt.id = r.requestTypeId
        JOIN students s ON s.id = r.studentId
+       LEFT JOIN studentRegistrationApplications application ON application.studentId = s.id
+       LEFT JOIN programs p ON p.id = application.programId
        WHERE r.id = ?`,
       [req.params.id],
     );
     if (!request) return res.status(404).json({ error: "Request not found" });
     if (req.userContext.role === "student") {
-      let student = await get(db, "SELECT * FROM students WHERE id = ?", [req.userContext.userId]);
+      let student = await get(db, "SELECT * FROM students WHERE id = ?", [
+        req.userContext.userId,
+      ]);
       if (!student)
         student = await get(db, "SELECT * FROM students WHERE userId = ?", [
           req.userContext.userId,
@@ -4200,6 +4240,40 @@ app.get(
   },
 );
 
+app.get(
+  "/api/student-requests/:id/export",
+  requireRole("student", "admin", "registrar"),
+  async (req, res) => {
+    const request = await get(
+      db,
+      `SELECT r.*, rt.code AS requestTypeCode, rt.name AS requestTypeName,
+              s.studentId AS studentNumber, s.firstName, s.middleName, s.lastName, s.suffix,
+              p.name AS programName, application.yearLevel
+       FROM studentRequests r
+       JOIN studentRequestTypes rt ON rt.id = r.requestTypeId
+       JOIN students s ON s.id = r.studentId
+       LEFT JOIN studentRegistrationApplications application ON application.studentId = s.id
+       LEFT JOIN programs p ON p.id = application.programId
+       WHERE r.id = ?`,
+      [req.params.id],
+    );
+    if (!request) return res.status(404).json({ error: "Request not found" });
+    if (req.userContext.role === "student") {
+      let student = await get(db, "SELECT * FROM students WHERE id = ?", [req.userContext.userId]);
+      if (!student) {
+        student = await get(db, "SELECT * FROM students WHERE userId = ?", [req.userContext.userId]);
+      }
+      if (!student || request.studentId !== student.id) {
+        return res.status(403).json({ error: "Forbidden" });
+      }
+    }
+    if (request.status !== "approved") {
+      return res.status(409).json({ error: "Only approved requests can be exported" });
+    }
+    res.json(request);
+  },
+);
+
 app.put("/api/student-requests/:id/status", requireRole("admin", "registrar"), async (req, res) => {
   const { status, remarks } = req.body || {};
   const allowedStatuses = ["pending", "under_review", "approved", "rejected", "completed"];
@@ -4210,22 +4284,32 @@ app.put("/api/student-requests/:id/status", requireRole("admin", "registrar"), a
   }
   const request = await get(db, "SELECT * FROM studentRequests WHERE id = ?", [req.params.id]);
   if (!request) return res.status(404).json({ error: "Request not found" });
+  if (request.status === "approved" || request.status === "rejected") {
+    return res.status(409).json({ error: "A reviewed request cannot be changed" });
+  }
   const now = Date.now();
+  const savedRemarks = remarks ? String(remarks).trim() : null;
+  let reviewConflict = false;
   await withTransaction(db, async () => {
-    await run(
+    const updated = await run(
       db,
       `UPDATE studentRequests
          SET status = ?, remarks = ?, updatedAt = ?, reviewedAt = ?, reviewedBy = ?
-         WHERE id = ?`,
+         WHERE id = ? AND status = ? AND status NOT IN ('approved', 'rejected')`,
       [
         status,
-        remarks ? String(remarks).trim() : null,
+        savedRemarks,
         now,
         now,
         req.userContext.userId,
         req.params.id,
+        request.status,
       ],
     );
+    if (updated.changes !== 1) {
+      reviewConflict = true;
+      return;
+    }
     await run(
       db,
       `INSERT INTO studentRequestHistory
@@ -4235,12 +4319,27 @@ app.put("/api/student-requests/:id/status", requireRole("admin", "registrar"), a
         crypto.randomUUID(),
         req.params.id,
         status,
-        remarks ? String(remarks).trim() : null,
+        savedRemarks,
         req.userContext.userId,
         now,
       ],
     );
+    if (status === "approved" || status === "rejected") {
+      const student = await get(db, "SELECT userId, studentId FROM students WHERE id = ?", [
+        request.studentId,
+      ]);
+      await createNotificationRecord(
+        student?.userId || student?.studentId,
+        "request",
+        `Request ${status}`,
+        `Your request ${request.referenceNumber || req.params.id} was ${status}.${savedRemarks ? ` Registrar remarks: ${savedRemarks}` : ""}`,
+        request.id,
+      );
+    }
   });
+  if (reviewConflict) {
+    return res.status(409).json({ error: "The request was already updated by another reviewer" });
+  }
   const updated = await get(db, "SELECT * FROM studentRequests WHERE id = ?", [req.params.id]);
   res.json(updated);
 });

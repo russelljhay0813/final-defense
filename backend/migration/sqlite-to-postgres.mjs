@@ -484,6 +484,14 @@ function validateDestinationSchema(source, destination) {
         (name) => !["status", "publishAt", "archivedAt"].includes(name),
       );
     }
+    if (table.name === "studentRequests") {
+      comparableSourceNames = comparableSourceNames.filter(
+        (name) => !["referenceNumber", "subject", "academicYear"].includes(name),
+      );
+      comparableTargetNames = comparableTargetNames.filter(
+        (name) => !["referenceNumber", "subject", "academicYear"].includes(name),
+      );
+    }
     if (table.name === "studentRegistrationApplications") {
       comparableSourceNames = comparableSourceNames.filter(
         (name) =>

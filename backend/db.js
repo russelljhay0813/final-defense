@@ -277,6 +277,35 @@ async function addColumnIfMissing(db, table, column, type) {
   }
 }
 
+async function ensureStudentRequestSchema(db) {
+  if (db instanceof PostgresDatabase) {
+    await run(db, 'ALTER TABLE studentRequests ADD COLUMN IF NOT EXISTS "referenceNumber" TEXT');
+    await run(db, 'ALTER TABLE studentRequests ADD COLUMN IF NOT EXISTS "subject" TEXT');
+    await run(db, 'ALTER TABLE studentRequests ADD COLUMN IF NOT EXISTS "academicYear" TEXT');
+  } else {
+    await addColumnIfMissing(db, "studentRequests", "referenceNumber", "TEXT");
+    await addColumnIfMissing(db, "studentRequests", "subject", "TEXT");
+    await addColumnIfMissing(db, "studentRequests", "academicYear", "TEXT");
+  }
+
+  const requests = await all(
+    db,
+    "SELECT id, submittedAt FROM studentRequests WHERE referenceNumber IS NULL OR referenceNumber = ''",
+  );
+  for (const request of requests) {
+    const year = new Date(Number(request.submittedAt) || Date.now()).getUTCFullYear();
+    await run(db, "UPDATE studentRequests SET referenceNumber = ? WHERE id = ?", [
+      `PIAT-REQ-${year}-${String(request.id).replace(/-/g, "").toUpperCase()}`,
+      request.id,
+    ]);
+  }
+
+  await run(
+    db,
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_studentRequests_referenceNumber ON studentRequests(referenceNumber)",
+  );
+}
+
 async function ensureGradeComponentSchema(db) {
   const indexes = await all(db, "PRAGMA index_list(grades)");
   let hasLegacyUniqueIndex = false;
@@ -675,6 +704,7 @@ async function ensureFacultyEvaluationSchema(db) {
 // ---------------------------------------------------------------------
 export async function initDb(db) {
   if (db instanceof PostgresDatabase) {
+    await ensureStudentRequestSchema(db);
     await assertPostgresSchema(db);
     return;
   }
@@ -1091,6 +1121,9 @@ export async function initDb(db) {
       requestTypeId TEXT NOT NULL,
       details TEXT,
       purpose TEXT,
+      referenceNumber TEXT,
+      subject TEXT,
+      academicYear TEXT,
       status TEXT NOT NULL DEFAULT 'pending'
         CHECK(status IN ('pending', 'under_review', 'approved', 'rejected', 'completed')),
       remarks TEXT,
@@ -1103,6 +1136,7 @@ export async function initDb(db) {
       FOREIGN KEY (reviewedBy) REFERENCES users(id) ON DELETE SET NULL
     )`,
   );
+  await ensureStudentRequestSchema(db);
   await run(
     db,
     `CREATE TABLE IF NOT EXISTS studentRequestHistory (

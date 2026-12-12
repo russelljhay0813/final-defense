@@ -466,6 +466,9 @@ CREATE TABLE public."studentRequests" (
   "requestTypeId" TEXT NOT NULL,
   "details" TEXT,
   "purpose" TEXT,
+  "referenceNumber" TEXT,
+  "subject" TEXT,
+  "academicYear" TEXT,
   "status" TEXT NOT NULL DEFAULT 'pending'
     CHECK ("status" IN ('pending', 'under_review', 'approved', 'rejected', 'completed')),
   "remarks" TEXT,
@@ -477,6 +480,9 @@ CREATE TABLE public."studentRequests" (
   FOREIGN KEY ("requestTypeId") REFERENCES public."studentRequestTypes" ("id") ON DELETE RESTRICT,
   FOREIGN KEY ("reviewedBy") REFERENCES public."users" ("id") ON DELETE SET NULL
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS "idx_studentRequests_referenceNumber"
+  ON public."studentRequests" ("referenceNumber");
 
 CREATE TABLE public."studentRequestHistory" (
   "id" TEXT PRIMARY KEY,

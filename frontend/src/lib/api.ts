@@ -1135,10 +1135,13 @@ export interface StudentRequest {
   id: string;
   studentId: string;
   requestTypeId: string;
+  referenceNumber?: string | null;
   requestTypeCode?: string;
   requestTypeName?: string;
   details?: string | null;
   purpose?: string | null;
+  subject?: string | null;
+  academicYear?: string | null;
   status: "pending" | "under_review" | "approved" | "rejected" | "completed";
   remarks?: string | null;
   submittedAt: number;
@@ -1148,6 +1151,9 @@ export interface StudentRequest {
   firstName?: string;
   middleName?: string;
   lastName?: string;
+  suffix?: string | null;
+  programName?: string | null;
+  yearLevel?: string | null;
   history?: Array<{
     id: string;
     status: string;
@@ -1165,12 +1171,14 @@ export async function fetchStudentRequests(filters?: {
   studentId?: string;
   status?: string;
   requestTypeId?: string;
+  academicYear?: string;
   search?: string;
 }): Promise<StudentRequest[]> {
   const params = new URLSearchParams();
   if (filters?.studentId) params.set("studentId", filters.studentId);
   if (filters?.status) params.set("status", filters.status);
   if (filters?.requestTypeId) params.set("requestTypeId", filters.requestTypeId);
+  if (filters?.academicYear) params.set("academicYear", filters.academicYear);
   if (filters?.search) params.set("search", filters.search);
   const query = params.toString() ? `?${params}` : "";
   return request<StudentRequest[]>(`/api/student-requests${query}`);
@@ -1180,10 +1188,16 @@ export async function fetchStudentRequest(id: string): Promise<StudentRequest> {
   return request<StudentRequest>(`/api/student-requests/${encodeURIComponent(id)}`);
 }
 
+export async function fetchApprovedStudentRequestDocument(id: string): Promise<StudentRequest> {
+  return request<StudentRequest>(`/api/student-requests/${encodeURIComponent(id)}/export`);
+}
+
 export async function createStudentRequest(payload: {
   requestTypeId: string;
-  purpose?: string;
+  purpose: string;
   details?: string;
+  subject?: string;
+  academicYear?: string;
 }): Promise<StudentRequest> {
   return request<StudentRequest>("/api/student-requests", {
     method: "POST",
