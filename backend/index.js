@@ -1335,7 +1335,13 @@ app.get(
        sem.name AS semesterName, sem.sequence AS semesterSequence,
        sec.name AS sectionName, sec.yearLevel,
        p.name AS programName,
-       u.firstName || ' ' || u.lastName AS facultyName
+       u.firstName || ' ' || u.lastName AS facultyName,
+       (SELECT COUNT(DISTINCT e.studentId)
+        FROM enrollments e
+        JOIN subjectOfferings eo ON eo.id = e.subjectOfferingId
+        WHERE eo.subjectId = o.subjectId
+          AND eo.status = 'active'
+          AND e.status = 'enrolled') AS enrolledStudentCount
      FROM subjectOfferings o
      JOIN subjects s ON s.id = o.subjectId
      JOIN academicYears a ON a.id = o.academicYearId

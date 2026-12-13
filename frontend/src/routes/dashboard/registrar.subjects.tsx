@@ -320,18 +320,19 @@ function RegistrarSubjects() {
               <th className="px-4 py-3 text-left font-medium text-muted-foreground">Title</th>
               <th className="px-4 py-3 text-left font-medium text-muted-foreground">Units</th>
               <th className="px-4 py-3 text-left font-medium text-muted-foreground">
-                Total Sections
+                Enrolled Students
               </th>
             </tr>
           </thead>
           <tbody>
             {pagedGroups.map(([subjectKey, subjectOfferings], i) => {
               const subject = subjectOfferings[0];
-              const activeSectionCount = new Set(
-                subjectOfferings
-                  .filter((offering) => offering.status === "active")
-                  .map((offering) => offering.sectionId),
-              ).size;
+              const enrolledStudentCount = Math.max(
+                0,
+                ...subjectOfferings.map((offering) =>
+                  Number(offering.enrolledStudentCount || 0),
+                ),
+              );
               const isOpen = openSubjects.has(subjectKey);
               return (
                 <Fragment key={subjectKey}>
@@ -371,7 +372,8 @@ function RegistrarSubjects() {
                     </td>
                     <td className="px-4 py-3 text-muted-foreground">{subject.units}</td>
                     <td className="px-4 py-3 text-muted-foreground">
-                      {activeSectionCount} {activeSectionCount === 1 ? "section" : "sections"}
+                      {enrolledStudentCount}{" "}
+                      {enrolledStudentCount === 1 ? "student" : "students"}
                     </td>
                   </motion.tr>
                   {isOpen &&
