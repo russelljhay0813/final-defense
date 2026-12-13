@@ -1022,3 +1022,71 @@ test("administrator analytics uses database-backed counts and enforces administr
   );
   assert.ok(!("Unknown" in enrollmentReport.data.byProgram));
 });
+
+test("COR returns all enrolled subjects for the current term and totals their units", async () => {
+  const baseline = await request(
+    "GET",
+    `/api/cor/${encodeURIComponent(testStudent.studentId)}`,
+    undefined,
+    testStudentToken,
+  );
+  assert.equal(baseline.status, 200, JSON.stringify(baseline.data));
+
+  const db = openTestDatabase();
+  const secondOffering = await dbGet(
+    db,
+    `SELECT o.id, sub.units
+     FROM subjectOfferings o
+     JOIN subjects sub ON sub.id = o.subjectId
+     WHERE o.academicYearId = ? AND o.semesterId = ?
+       AND o.subjectId != (
+         SELECT subjectId FROM subjectOfferings WHERE id = ?
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM enrollments e
+         WHERE e.studentId = (SELECT id FROM students WHERE studentId = ?)
+           AND e.subjectOfferingId = o.id
+       )
+     ORDER BY o.id
+     LIMIT 1`,
+    [
+      baseline.data.academicContext.academicYearId,
+      baseline.data.academicContext.semesterId,
+      selectedOffering.id,
+      testStudent.studentId,
+    ],
+  );
+  await closeDatabase(db);
+  assert.ok(secondOffering, "the current term should have another available subject offering");
+
+  const enrollment = await request(
+    "POST",
+    "/api/enrollments",
+    { studentId: testStudent.studentId, offeringIds: [secondOffering.id] },
+    adminToken,
+  );
+  assert.equal(enrollment.status, 201);
+  assert.equal(enrollment.data.length, 1);
+
+  const cor = await request(
+    "GET",
+    `/api/cor/${encodeURIComponent(testStudent.studentId)}`,
+    undefined,
+    testStudentToken,
+  );
+  assert.equal(cor.status, 200, JSON.stringify(cor.data));
+  assert.equal(cor.data.subjects.length, baseline.data.subjects.length + 1);
+  assert.equal(cor.data.totalUnits, baseline.data.totalUnits + Number(secondOffering.units));
+  assert.equal(
+    new Set(cor.data.subjects.map((subject) => subject.enrollmentId)).size,
+    cor.data.subjects.length,
+  );
+
+  const noEnrollment = await request(
+    "GET",
+    `/api/cor/${encodeURIComponent(otherStudent.studentId)}`,
+    undefined,
+    adminToken,
+  );
+  assert.equal(noEnrollment.status, 404);
+});

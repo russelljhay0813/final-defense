@@ -3186,7 +3186,8 @@ app.get(
 
     const subjects = await all(
       db,
-      `SELECT sub.code AS subjectCode, sub.title AS subjectTitle, sub.units,
+      `SELECT e.id AS enrollmentId,
+              sub.code AS subjectCode, sub.title AS subjectTitle, sub.units,
               o.schedule, o.room,
               sec.name AS sectionName,
               u.firstName || ' ' || u.lastName AS facultyName
@@ -3197,7 +3198,8 @@ app.get(
        LEFT JOIN faculty f ON f.id = o.facultyId
        LEFT JOIN users u ON u.id = f.userId
        WHERE e.studentId = ? AND e.status = 'enrolled'
-         AND o.academicYearId = ? AND o.semesterId = ?`,
+         AND o.academicYearId = ? AND o.semesterId = ?
+       ORDER BY sub.code, e.id`,
       [student.id, context.academicYearId, context.semesterId],
     );
     const totalUnits = subjects.reduce((sum, subject) => sum + Number(subject.units || 0), 0);

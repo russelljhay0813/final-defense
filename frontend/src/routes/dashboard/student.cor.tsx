@@ -17,14 +17,29 @@ function StudentCor() {
   const [error, setError] = useState("");
 
   useEffect(() => {
+    let active = true;
+    setData(null);
+    setError("");
     if (!user?.studentId) {
       setLoading(false);
-      return;
+      return () => {
+        active = false;
+      };
     }
+    setLoading(true);
     fetchCor(user.studentId)
-      .then(setData)
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : "Unable to load COR"))
-      .finally(() => setLoading(false));
+      .then((result) => {
+        if (active) setData(result);
+      })
+      .catch((err: unknown) => {
+        if (active) setError(err instanceof Error ? err.message : "Unable to load COR");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [user?.studentId]);
 
   return (
@@ -76,30 +91,32 @@ function StudentCor() {
               <strong>Semester:</strong> {data.academicContext.semester}
             </p>
           </div>
-          <table className="w-full border-collapse text-xs">
-            <thead className="bg-primary text-white">
-              <tr>
-                <th className="border px-3 py-2 text-left">Code</th>
-                <th className="border px-3 py-2 text-left">Description</th>
-                <th className="border px-3 py-2 text-center">Units</th>
-                <th className="border px-3 py-2 text-left">Schedule</th>
-                <th className="border px-3 py-2 text-left">Instructor / Section</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.subjects.map((subject) => (
-                <tr key={`${subject.subjectCode}-${subject.sectionName}`}>
-                  <td className="border px-3 py-2">{subject.subjectCode}</td>
-                  <td className="border px-3 py-2">{subject.subjectTitle}</td>
-                  <td className="border px-3 py-2 text-center">{subject.units}</td>
-                  <td className="border px-3 py-2">{subject.schedule || "TBA"}</td>
-                  <td className="border px-3 py-2">
-                    {subject.facultyName || "TBA"} / {subject.sectionName || "-"}
-                  </td>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[700px] border-collapse text-xs">
+              <thead className="bg-primary text-white">
+                <tr>
+                  <th className="border px-3 py-2 text-left">Code</th>
+                  <th className="border px-3 py-2 text-left">Description</th>
+                  <th className="border px-3 py-2 text-center">Units</th>
+                  <th className="border px-3 py-2 text-left">Schedule</th>
+                  <th className="border px-3 py-2 text-left">Instructor / Section</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {data.subjects.map((subject) => (
+                  <tr key={subject.enrollmentId}>
+                    <td className="border px-3 py-2">{subject.subjectCode}</td>
+                    <td className="border px-3 py-2">{subject.subjectTitle}</td>
+                    <td className="border px-3 py-2 text-center">{subject.units}</td>
+                    <td className="border px-3 py-2">{subject.schedule || "TBA"}</td>
+                    <td className="border px-3 py-2">
+                      {subject.facultyName || "TBA"} / {subject.sectionName || "-"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
           <p className="mt-3 text-right text-sm font-bold">Total Units: {data.totalUnits}</p>
         </div>
       ) : null}

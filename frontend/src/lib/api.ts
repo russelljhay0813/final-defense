@@ -1102,6 +1102,7 @@ export interface CorData {
     section: string;
   };
   subjects: Array<{
+    enrollmentId: string;
     subjectCode: string;
     subjectTitle: string;
     units: number;

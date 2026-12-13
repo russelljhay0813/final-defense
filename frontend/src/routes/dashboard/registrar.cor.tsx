@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Printer, Search } from "lucide-react";
 import { fetchCor, fetchUsers, type CorData, type UserAccount } from "@/lib/api";
 import { RegistrarBreadcrumb } from "@/components/RegistrarBreadcrumb";
@@ -16,6 +16,8 @@ function RegistrarCor() {
   const [selectedId, setSelectedId] = useState("");
   const [cor, setCor] = useState<CorData | null>(null);
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const requestId = useRef(0);
 
   useEffect(() => {
     fetchUsers("student")
@@ -25,16 +27,34 @@ function RegistrarCor() {
 
   const loadCor = async () => {
     if (!selectedId) {
+      requestId.current += 1;
+      setCor(null);
       setError("Select a student.");
       return;
     }
+    const currentRequestId = ++requestId.current;
+    setCor(null);
+    setLoading(true);
     try {
-      setCor(await fetchCor(selectedId));
+      const result = await fetchCor(selectedId);
+      if (requestId.current !== currentRequestId) return;
+      setCor(result);
       setError("");
     } catch (err) {
+      if (requestId.current !== currentRequestId) return;
       setCor(null);
       setError(err instanceof Error ? err.message : "Unable to load COR");
+    } finally {
+      if (requestId.current === currentRequestId) setLoading(false);
     }
+  };
+
+  const handleStudentChange = (studentId: string) => {
+    requestId.current += 1;
+    setSelectedId(studentId);
+    setCor(null);
+    setError("");
+    setLoading(false);
   };
 
   const matches = students.filter((student) =>
@@ -56,7 +76,7 @@ function RegistrarCor() {
         <select
           className="rounded-md border bg-background px-3 py-2 text-sm"
           value={selectedId}
-          onChange={(event) => setSelectedId(event.target.value)}
+          onChange={(event) => handleStudentChange(event.target.value)}
         >
           <option value="">Select student</option>
           {matches.map((student) => (
@@ -65,9 +85,9 @@ function RegistrarCor() {
             </option>
           ))}
         </select>
-        <Button onClick={loadCor}>
+        <Button onClick={loadCor} disabled={loading}>
           <Search className="mr-2 h-4 w-4" />
-          View COR
+          {loading ? "Loading..." : "View COR"}
         </Button>
       </div>
       {error && (
@@ -100,30 +120,32 @@ function RegistrarCor() {
               <strong>Semester:</strong> {cor.academicContext.semester}
             </p>
           </div>
-          <table className="w-full border-collapse text-xs">
-            <thead className="bg-primary text-white">
-              <tr>
-                <th className="border p-2 text-left">Code</th>
-                <th className="border p-2 text-left">Description</th>
-                <th className="border p-2 text-center">Units</th>
-                <th className="border p-2 text-left">Schedule</th>
-                <th className="border p-2 text-left">Faculty / Section</th>
-              </tr>
-            </thead>
-            <tbody>
-              {cor.subjects.map((subject) => (
-                <tr key={`${subject.subjectCode}-${subject.sectionName}`}>
-                  <td className="border p-2">{subject.subjectCode}</td>
-                  <td className="border p-2">{subject.subjectTitle}</td>
-                  <td className="border p-2 text-center">{subject.units}</td>
-                  <td className="border p-2">{subject.schedule || "TBA"}</td>
-                  <td className="border p-2">
-                    {subject.facultyName || "TBA"} / {subject.sectionName || "-"}
-                  </td>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[700px] border-collapse text-xs">
+              <thead className="bg-primary text-white">
+                <tr>
+                  <th className="border p-2 text-left">Code</th>
+                  <th className="border p-2 text-left">Description</th>
+                  <th className="border p-2 text-center">Units</th>
+                  <th className="border p-2 text-left">Schedule</th>
+                  <th className="border p-2 text-left">Faculty / Section</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {cor.subjects.map((subject) => (
+                  <tr key={subject.enrollmentId}>
+                    <td className="border p-2">{subject.subjectCode}</td>
+                    <td className="border p-2">{subject.subjectTitle}</td>
+                    <td className="border p-2 text-center">{subject.units}</td>
+                    <td className="border p-2">{subject.schedule || "TBA"}</td>
+                    <td className="border p-2">
+                      {subject.facultyName || "TBA"} / {subject.sectionName || "-"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
           <p className="mt-3 text-right text-sm font-bold">Total Units: {cor.totalUnits}</p>
           <Button className="mt-4 print:hidden" onClick={() => window.print()}>
             <Printer className="mr-2 h-4 w-4" />
