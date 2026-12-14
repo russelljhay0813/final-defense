@@ -23,12 +23,9 @@ function RegistrarReenrollment() {
   const [loading, setLoading] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [bulkResult, setBulkResult] = useState<{
-    successful: Array<{ studentId: string }>;
-    rejected: { studentId: string; message: string }[];
-    skipped: { studentId: string; message: string }[];
-    failed: { studentId: string; message: string }[];
-  } | null>(null);
+  const [bulkResult, setBulkResult] = useState<Awaited<
+    ReturnType<typeof bulkReenrollStudents>
+  > | null>(null);
 
   const loadEligible = async () => {
     try {
@@ -102,16 +99,18 @@ function RegistrarReenrollment() {
       setBulkResult(result);
       setSelectedIds(
         new Set(
-          [...result.rejected, ...result.skipped, ...result.failed].map((item) => item.studentId),
+          [...result.partial, ...result.rejected, ...result.skipped, ...result.failed].map(
+            (item) => item.studentId,
+          ),
         ),
       );
-      if (result.successful.length > 0) {
+      if (result.successful.length > 0 || result.partial.length > 0) {
         toast.success(
-          `${result.successful.length} student${result.successful.length === 1 ? "" : "s"} approved.`,
+          `${result.successful.length} fully enrolled, ${result.partial.length} partially enrolled.`,
         );
       }
       if (result.rejected.length + result.skipped.length + result.failed.length > 0) {
-        toast.error("Some selected students could not be approved.");
+        toast.error("Some students were rejected, skipped, or failed processing.");
       }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Bulk processing failed");
@@ -131,8 +130,16 @@ function RegistrarReenrollment() {
     try {
       const result = await bulkReenrollStudents(eligibleIds);
       setBulkResult(result);
-      setSelectedIds(new Set());
-      toast.success(`${result.successful.length} eligible students approved.`);
+      setSelectedIds(
+        new Set(
+          [...result.partial, ...result.rejected, ...result.skipped, ...result.failed].map(
+            (item) => item.studentId,
+          ),
+        ),
+      );
+      toast.success(
+        `${result.successful.length} fully enrolled, ${result.partial.length} partially enrolled.`,
+      );
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Bulk approval failed");
     }
@@ -144,8 +151,12 @@ function RegistrarReenrollment() {
     if (!confirm(`Approve re-enrollment for ${student.firstName} ${student.lastName}?`)) return;
     setLoading(true);
     try {
-      await reenrollStudent(student.studentId, {});
-      toast.success("Re-enrollment approved for the next academic term.");
+      const result = await reenrollStudent(student.studentId, {});
+      toast.success(
+        result.enrollmentStatus === "partial"
+          ? "Partial re-enrollment recorded; some subjects need review or lack active offerings."
+          : "Re-enrollment approved for the next academic term.",
+      );
       loadEligible();
       loadStudents();
     } catch (err: unknown) {
@@ -226,9 +237,21 @@ function RegistrarReenrollment() {
       {bulkResult && (
         <div className="rounded-lg border bg-card p-3 text-sm" role="status">
           <p>
-            {bulkResult.successful.length} approved, {bulkResult.rejected.length} rejected,{" "}
-            {bulkResult.skipped.length} skipped, {bulkResult.failed.length} failed.
+            {bulkResult.counts.fullyEnrolled} fully enrolled, {bulkResult.counts.partiallyEnrolled}{" "}
+            partially enrolled, {bulkResult.counts.skipped} skipped, {bulkResult.counts.failed}{" "}
+            rejected or failed.
           </p>
+          {bulkResult.partial.length > 0 && (
+            <ul className="mt-2 list-inside list-disc text-amber-700">
+              {bulkResult.partial.map((item) => (
+                <li key={item.studentId}>
+                  {item.studentId}: partial - {item.enrollmentsCreated} added of{" "}
+                  {item.eligibleOfferingCount} eligible; {item.reviewSubjectCount} require review,{" "}
+                  {item.unavailableSubjectCount} have no active offering.
+                </li>
+              ))}
+            </ul>
+          )}
           {bulkResult.failed.length > 0 && (
             <ul className="mt-2 list-inside list-disc text-destructive">
               {bulkResult.failed.map((failure) => (

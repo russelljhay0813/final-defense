@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { Search, CheckCircle, Clock, XCircle, BookPlus, Eye, X } from "lucide-react";
 import { motion } from "framer-motion";
 import {
@@ -15,6 +15,8 @@ import {
   fetchSubjectOfferings,
   fetchEnrollments,
   enrollStudent,
+  type SubjectOffering,
+  type StudentEnrollment,
 } from "@/lib/api";
 import { fetchPrograms } from "@/lib/api";
 import { toast } from "sonner";
@@ -35,9 +37,9 @@ export const Route = createFileRoute("/dashboard/registrar/enrollment")({
 function RegistrarEnrollment() {
   const [activeStudents, setActiveStudents] = useState<StudentRegistration[]>([]);
   const [facultyUsers, setFacultyUsers] = useState<UserAccount[]>([]);
-  const [enrollments, setEnrollments] = useState<any[]>([]);
+  const [enrollments, setEnrollments] = useState<StudentEnrollment[]>([]);
   const [programs, setPrograms] = useState<string[]>([]);
-  const [subjectOfferings, setSubjectOfferings] = useState<any[]>([]);
+  const [subjectOfferings, setSubjectOfferings] = useState<SubjectOffering[]>([]);
   const [search, setSearch] = useState("");
   const [programFilter, setProgramFilter] = useState("All");
   const [yearFilter, setYearFilter] = useState("All");
@@ -51,7 +53,8 @@ function RegistrarEnrollment() {
   const [selectedYearLevel, setSelectedYearLevel] = useState("");
   const [selectedSemester, setSelectedSemester] = useState("");
   const [selectedAcademicYear, setSelectedAcademicYear] = useState("");
-  const [availableOfferings, setAvailableOfferings] = useState<any[]>([]);
+  const [availableOfferings, setAvailableOfferings] = useState<SubjectOffering[]>([]);
+  const [offeringsLoading, setOfferingsLoading] = useState(false);
 
   const currentYear = new Date().getFullYear();
 
@@ -70,7 +73,7 @@ function RegistrarEnrollment() {
   useEffect(() => {
     const loadStudents = async () => {
       const approved = await getApprovedStudents();
-      setActiveStudents(approved as any);
+      setActiveStudents(approved);
     };
     loadStudents();
     const onChange = () => loadStudents();
@@ -81,7 +84,7 @@ function RegistrarEnrollment() {
   useEffect(() => {
     const loadFaculty = async () => {
       const faculty = await fetchUsers("faculty");
-      setFacultyUsers(faculty as any);
+      setFacultyUsers(faculty);
     };
     loadFaculty();
 
@@ -90,12 +93,20 @@ function RegistrarEnrollment() {
       .catch(() => setAcademicStructure({ academicYears: [], yearLevels: [], semesters: [] }));
   }, []);
 
-  const yearLevels = academicStructure.yearLevels.length
-    ? academicStructure.yearLevels
-    : ["1st Year", "2nd Year", "3rd Year", "4th Year"];
-  const semesters = academicStructure.semesters.length
-    ? academicStructure.semesters
-    : ["1st Semester", "2nd Semester"];
+  const yearLevels = useMemo(
+    () =>
+      academicStructure.yearLevels.length
+        ? academicStructure.yearLevels
+        : ["1st Year", "2nd Year", "3rd Year", "4th Year"],
+    [academicStructure.yearLevels],
+  );
+  const semesters = useMemo(
+    () =>
+      academicStructure.semesters.length
+        ? academicStructure.semesters
+        : ["1st Semester", "2nd Semester"],
+    [academicStructure.semesters],
+  );
 
   useEffect(() => {
     if (yearLevels.length && !selectedYearLevel) {
@@ -108,7 +119,7 @@ function RegistrarEnrollment() {
       setSelectedAcademicYear(academicStructure.academicYears[0]);
     }
   }, [
-    academicStructure.academicYears.length,
+    academicStructure.academicYears,
     yearLevels,
     semesters,
     selectedYearLevel,
@@ -125,21 +136,66 @@ function RegistrarEnrollment() {
   }, []);
 
   useEffect(() => {
+    let active = true;
     const loadOfferings = async () => {
       try {
         const data = await fetchSubjectOfferings({
           academicYear: selectedAcademicYear,
           semester: selectedSemester,
         });
-        setSubjectOfferings(data);
+        if (active) setSubjectOfferings(data);
       } catch {
-        setSubjectOfferings([]);
+        if (active) setSubjectOfferings([]);
       }
     };
     if (selectedAcademicYear && selectedSemester) {
       loadOfferings();
+    } else {
+      setSubjectOfferings([]);
     }
+    return () => {
+      active = false;
+    };
   }, [selectedAcademicYear, selectedSemester]);
+
+  useEffect(() => {
+    if (
+      !showEnrollModal ||
+      !selectedStudent ||
+      !selectedAcademicYear ||
+      !selectedSemester ||
+      !selectedYearLevel
+    ) {
+      setAvailableOfferings([]);
+      return;
+    }
+
+    let active = true;
+    setAvailableOfferings([]);
+    setOfferingsLoading(true);
+    fetchSubjectOfferings({
+      academicYear: selectedAcademicYear,
+      semester: selectedSemester,
+      programName: selectedStudent.program,
+      yearLevel: selectedYearLevel,
+    })
+      .then((data) => {
+        if (active) setAvailableOfferings(data.filter((offering) => offering.status === "active"));
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setAvailableOfferings([]);
+          toast.error(error instanceof Error ? error.message : "Could not load subject offerings");
+        }
+      })
+      .finally(() => {
+        if (active) setOfferingsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [showEnrollModal, selectedStudent, selectedAcademicYear, selectedSemester, selectedYearLevel]);
 
   const filteredStudents = activeStudents.filter((s) => {
     const matchSearch =
@@ -150,22 +206,6 @@ function RegistrarEnrollment() {
     return matchSearch && matchProgram && matchYear;
   });
 
-  const loadOfferingsForStudent = (
-    student: StudentRegistration,
-    yearLevel: string,
-    semester: string,
-  ) => {
-    // Find offerings that match the student's program and year/semester
-    const filtered = subjectOfferings.filter(
-      (o) =>
-        o.programName === student.program &&
-        o.yearLevel === yearLevel &&
-        o.semesterName === semester &&
-        o.status === "active",
-    );
-    setAvailableOfferings(filtered);
-  };
-
   const handleOpenEnroll = (student: StudentRegistration) => {
     const yearLevel = student.yearLevel || yearLevels[0];
     const semester = semesters[0];
@@ -175,8 +215,8 @@ function RegistrarEnrollment() {
     setSelectedYearLevel(yearLevel);
     setSelectedSemester(semester);
     setSelectedAcademicYear(academicYear);
+    setAvailableOfferings([]);
     setShowEnrollModal(true);
-    loadOfferingsForStudent(student, yearLevel, semester);
   };
 
   const handleEnrollStudent = async () => {
@@ -187,14 +227,21 @@ function RegistrarEnrollment() {
 
     const offeringIds = availableOfferings.map((o) => o.id);
     try {
-      await enrollStudent(selectedStudent.studentId, offeringIds);
-      toast.success(`Enrolled ${selectedStudent.firstName} in ${offeringIds.length} offerings`);
+      const created = await enrollStudent(selectedStudent.studentId, offeringIds, {
+        academicYear: selectedAcademicYear,
+        semester: selectedSemester,
+        programName: selectedStudent.program,
+        yearLevel: selectedYearLevel,
+      });
+      toast.success(
+        `Enrolled ${selectedStudent.firstName} in ${created.length} offering${created.length === 1 ? "" : "s"}`,
+      );
       setShowEnrollModal(false);
       // Refresh enrollments
       const data = await fetchEnrollments();
       setEnrollments(data);
-    } catch (err: any) {
-      toast.error(err?.message || "Failed to enroll student");
+    } catch (error: unknown) {
+      toast.error(error instanceof Error ? error.message : "Failed to enroll student");
     }
   };
 
@@ -437,10 +484,7 @@ function RegistrarEnrollment() {
                   <label className="text-xs font-medium text-muted-foreground">Year Level</label>
                   <select
                     value={selectedYearLevel}
-                    onChange={(e) => {
-                      setSelectedYearLevel(e.target.value);
-                      loadOfferingsForStudent(selectedStudent, e.target.value, selectedSemester);
-                    }}
+                    onChange={(e) => setSelectedYearLevel(e.target.value)}
                     className="mt-1 w-full rounded-lg border bg-background px-3 py-2 text-sm"
                     aria-label="Select year level"
                   >
@@ -455,10 +499,7 @@ function RegistrarEnrollment() {
                   <label className="text-xs font-medium text-muted-foreground">Semester</label>
                   <select
                     value={selectedSemester}
-                    onChange={(e) => {
-                      setSelectedSemester(e.target.value);
-                      loadOfferingsForStudent(selectedStudent, selectedYearLevel, e.target.value);
-                    }}
+                    onChange={(e) => setSelectedSemester(e.target.value)}
                     className="mt-1 w-full rounded-lg border bg-background px-3 py-2 text-sm"
                     aria-label="Select semester"
                   >
@@ -481,6 +522,9 @@ function RegistrarEnrollment() {
               </div>
               <div className="rounded-lg bg-muted/50 p-3">
                 <p className="text-xs font-medium text-foreground mb-2">Available Offerings:</p>
+                {offeringsLoading && (
+                  <p className="text-xs text-muted-foreground">Loading offerings...</p>
+                )}
                 <div className="flex flex-wrap gap-1">
                   {availableOfferings.map((o) => (
                     <span
@@ -490,7 +534,7 @@ function RegistrarEnrollment() {
                       {o.subjectCode}
                     </span>
                   ))}
-                  {availableOfferings.length === 0 && (
+                  {!offeringsLoading && availableOfferings.length === 0 && (
                     <span className="text-xs text-muted-foreground">No offerings available</span>
                   )}
                 </div>
@@ -504,7 +548,7 @@ function RegistrarEnrollment() {
                 </button>
                 <button
                   onClick={handleEnrollStudent}
-                  disabled={availableOfferings.length === 0}
+                  disabled={offeringsLoading || availableOfferings.length === 0}
                   className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
                 >
                   Enroll Student

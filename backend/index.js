@@ -53,6 +53,192 @@ function generateJwtToken(user) {
   );
 }
 
+function getCurriculumSemesterLabels(semester) {
+  const sequence = getSemesterSequence(semester);
+  if (sequence === 1) return ["1st Semester", "First Semester", semester];
+  if (sequence === 2) return ["2nd Semester", "Second Semester", semester];
+  if (sequence === 3) return ["Summer", "Summer Term", semester];
+  return [semester];
+}
+
+async function getEnrollmentPlan(
+  studentUuid,
+  programId,
+  yearLevel,
+  academicYearId,
+  semesterId,
+  semester,
+) {
+  const semesterLabels = [...new Set(getCurriculumSemesterLabels(semester))];
+  const curriculum = await all(
+    db,
+    `SELECT DISTINCT subjectId
+     FROM curriculum
+     WHERE programId = ? AND yearLevel = ?
+       AND semester IN (${semesterLabels.map(() => "?").join(",")})`,
+    [programId, yearLevel, ...semesterLabels],
+  );
+  const curriculumSubjectIds = curriculum.map((row) => row.subjectId);
+  if (curriculumSubjectIds.length === 0) {
+    return {
+      curriculumSubjectIds,
+      offerings: [],
+      eligibleOfferings: [],
+      autoOfferings: [],
+      satisfiedSubjectIds: new Set(),
+      expectedSubjectIds: new Set(),
+      reviewSubjectIds: [],
+      unavailableSubjectIds: [],
+      targetEnrollments: [],
+    };
+  }
+
+  const subjectPlaceholders = curriculumSubjectIds.map(() => "?").join(",");
+  const offerings = await all(
+    db,
+    `SELECT o.id, o.subjectId, o.sectionId, sec.name AS sectionName,
+            s.code AS subjectCode, s.title AS subjectTitle, s.units,
+            o.schedule, o.room, o.facultyId, o.status,
+            ay.code AS academicYear, sem.name AS semester,
+            u.firstName || ' ' || u.lastName AS facultyName
+     FROM subjectOfferings o
+     JOIN sections sec ON sec.id = o.sectionId
+     JOIN subjects s ON s.id = o.subjectId
+     JOIN academicYears ay ON ay.id = o.academicYearId
+     JOIN semesters sem ON sem.id = o.semesterId
+     LEFT JOIN faculty f ON f.id = o.facultyId
+     LEFT JOIN users u ON u.id = f.userId
+     WHERE o.subjectId IN (${subjectPlaceholders})
+       AND o.academicYearId = ? AND o.semesterId = ?
+       AND sec.programId = ? AND sec.yearLevel = ? AND sec.status = 'active'
+       AND o.status = 'active'
+     ORDER BY s.code, sec.name, o.id`,
+    [...curriculumSubjectIds, academicYearId, semesterId, programId, yearLevel],
+  );
+  const targetEnrollments = await all(
+    db,
+    `SELECT e.subjectOfferingId, e.status, o.subjectId, o.sectionId
+     FROM enrollments e
+     JOIN subjectOfferings o ON o.id = e.subjectOfferingId
+     JOIN sections sec ON sec.id = o.sectionId
+     WHERE e.studentId = ? AND o.academicYearId = ? AND o.semesterId = ?
+       AND sec.programId = ? AND sec.yearLevel = ?`,
+    [studentUuid, academicYearId, semesterId, programId, yearLevel],
+  );
+  const previousEnrollments = await all(
+    db,
+    `SELECT o.subjectId, e.status,
+            EXISTS (
+              SELECT 1 FROM grades g
+              WHERE g.studentId = e.studentId
+                AND g.subjectOfferingId = e.subjectOfferingId
+                AND g.status = 'finalized'
+            ) AS hasFinalizedGrade,
+            (
+              SELECT g.grade FROM grades g
+              WHERE g.studentId = e.studentId
+                AND g.subjectOfferingId = e.subjectOfferingId
+                AND g.status = 'finalized'
+                AND g.period = 'overall' AND g.type = 'overall'
+              ORDER BY g.submittedAt DESC, g.id DESC
+              LIMIT 1
+            ) AS overallGrade
+     FROM enrollments e
+     JOIN subjectOfferings o ON o.id = e.subjectOfferingId
+     WHERE e.studentId = ? AND o.subjectId IN (${subjectPlaceholders})
+       AND NOT (o.academicYearId = ? AND o.semesterId = ?)`,
+    [studentUuid, ...curriculumSubjectIds, academicYearId, semesterId],
+  );
+
+  const satisfiedSubjectIds = new Set();
+  const targetCompletedSubjectIds = new Set();
+  const reviewSubjectIds = new Set();
+  for (const enrollment of targetEnrollments) {
+    if (enrollment.status === "enrolled") {
+      satisfiedSubjectIds.add(enrollment.subjectId);
+    } else if (enrollment.status === "completed") {
+      satisfiedSubjectIds.add(enrollment.subjectId);
+      targetCompletedSubjectIds.add(enrollment.subjectId);
+    } else if (enrollment.status === "dropped") {
+      reviewSubjectIds.add(enrollment.subjectId);
+    }
+  }
+  const historicallySatisfiedSubjectIds = new Set();
+  for (const enrollment of previousEnrollments) {
+    if (enrollment.status === "dropped" || satisfiedSubjectIds.has(enrollment.subjectId)) continue;
+    if (
+      enrollment.status === "completed" &&
+      (enrollment.overallGrade == null || Number(enrollment.overallGrade) >= PASSING_THRESHOLD)
+    ) {
+      satisfiedSubjectIds.add(enrollment.subjectId);
+      historicallySatisfiedSubjectIds.add(enrollment.subjectId);
+    } else if (
+      enrollment.status === "enrolled" &&
+      Number(enrollment.overallGrade) >= PASSING_THRESHOLD
+    ) {
+      satisfiedSubjectIds.add(enrollment.subjectId);
+      historicallySatisfiedSubjectIds.add(enrollment.subjectId);
+    } else if (
+      enrollment.status === "completed" ||
+      enrollment.status === "enrolled" ||
+      enrollment.hasFinalizedGrade
+    ) {
+      reviewSubjectIds.add(enrollment.subjectId);
+    }
+  }
+
+  const offeringsBySubject = new Map();
+  for (const offering of offerings) {
+    if (!offeringsBySubject.has(offering.subjectId)) {
+      offeringsBySubject.set(offering.subjectId, []);
+    }
+    offeringsBySubject.get(offering.subjectId).push(offering);
+  }
+  const preferredSectionId =
+    targetEnrollments.find((enrollment) => enrollment.status === "enrolled")?.sectionId || null;
+  const eligibleOfferings = offerings.filter(
+    (offering) =>
+      !satisfiedSubjectIds.has(offering.subjectId) && !reviewSubjectIds.has(offering.subjectId),
+  );
+  const autoOfferings = [];
+  for (const [subjectId, subjectOfferings] of offeringsBySubject) {
+    if (satisfiedSubjectIds.has(subjectId) || reviewSubjectIds.has(subjectId)) continue;
+    autoOfferings.push(
+      subjectOfferings.find((offering) => offering.sectionId === preferredSectionId) ||
+        subjectOfferings[0],
+    );
+  }
+  const offeredSubjectIds = new Set(offerings.map((offering) => offering.subjectId));
+  const expectedSubjectIds = new Set(
+    offerings
+      .map((offering) => offering.subjectId)
+      .filter(
+        (subjectId) =>
+          !targetCompletedSubjectIds.has(subjectId) &&
+          !historicallySatisfiedSubjectIds.has(subjectId) &&
+          !reviewSubjectIds.has(subjectId),
+      ),
+  );
+  const unavailableSubjectIds = curriculumSubjectIds.filter(
+    (subjectId) =>
+      !offeredSubjectIds.has(subjectId) &&
+      !satisfiedSubjectIds.has(subjectId) &&
+      !reviewSubjectIds.has(subjectId),
+  );
+
+  return {
+    curriculumSubjectIds,
+    offerings,
+    eligibleOfferings,
+    autoOfferings,
+    satisfiedSubjectIds,
+    expectedSubjectIds,
+    reviewSubjectIds: [...reviewSubjectIds],
+    unavailableSubjectIds,
+    targetEnrollments,
+  };
+}
+
 async function autoEnrollStudent(studentId, registration) {
   if (
     !registration ||
@@ -99,122 +285,31 @@ async function autoEnrollStudent(studentId, registration) {
     throw new Error("Semester not found for enrollment");
   }
 
-  let section = await get(
-    db,
-    "SELECT id FROM sections WHERE programId = ? AND yearLevel = ? AND semesterId = ? AND academicYearId = ?",
-    [program.id, registration.yearLevel, semester.id, academicYear.id],
+  const plan = await getEnrollmentPlan(
+    student.id,
+    program.id,
+    registration.yearLevel,
+    academicYear.id,
+    semester.id,
+    semester.name || registration.semester,
   );
-  if (!section) {
-    const sectionId = crypto.randomUUID();
-    const programHash = crypto
-      .createHash("md5")
-      .update(String(program.id || program.name || "program"))
-      .digest("hex")
-      .slice(0, 6)
-      .toUpperCase();
-    const yearToken =
-      String(registration.yearLevel || "1st Year")
-        .replace(/\D/g, "")
-        .slice(0, 2) || "1";
-    const semesterToken =
-      String(registration.semester || "1st Semester")
-        .replace(/\D/g, "")
-        .slice(0, 2) || "1";
-    const academicToken =
-      String(academicYear.code || "2026-2027")
-        .replace(/[^0-9]/g, "")
-        .slice(-2) || "26";
-    const sectionCode = `SEC-${programHash}-${yearToken}-${semesterToken}-${academicToken}`;
-    await run(
-      db,
-      `INSERT INTO sections (id, code, name, programId, yearLevel, semesterId, academicYearId, status, createdAt)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        sectionId,
-        sectionCode,
-        `${registration.yearLevel} ${registration.semester}`,
-        program.id,
-        registration.yearLevel,
-        semester.id,
-        academicYear.id,
-        "active",
-        Date.now(),
-      ],
-    );
-    section = { id: sectionId };
-  }
-
-  const curriculum = await all(
-    db,
-    "SELECT subjectId FROM curriculum WHERE programId = ? AND yearLevel = ? AND semester IN (?, ?, ?)",
-    [
-      program.id,
-      registration.yearLevel,
-      registration.semester,
-      String(semester.code || "").split(" (")[0],
-      semester.name === "First Semester"
-        ? "1st Semester"
-        : semester.name === "Second Semester"
-          ? "2nd Semester"
-          : semester.name,
-    ],
-  );
-  if (curriculum.length === 0) {
+  if (plan.curriculumSubjectIds.length === 0) {
     throw new Error("No curriculum found for this registration");
   }
-
-  const currentEnrollmentCount = await get(
-    db,
-    `SELECT COUNT(*) AS cnt
-     FROM enrollments e
-     JOIN subjectOfferings o ON o.id = e.subjectOfferingId
-     JOIN sections sec ON sec.id = o.sectionId
-     WHERE e.studentId = ? AND sec.programId = ? AND o.academicYearId = ? AND o.semesterId = ?`,
-    [student.id, program.id, academicYear.id, semester.id],
-  );
-
-  if (Number(currentEnrollmentCount?.cnt || 0) > 0) {
-    return { studentId: student.studentId, enrollmentCount: Number(currentEnrollmentCount.cnt) };
-  }
-
-  for (const item of curriculum) {
-    let offering = await get(
-      db,
-      "SELECT id FROM subjectOfferings WHERE subjectId = ? AND sectionId = ? AND academicYearId = ? AND semesterId = ?",
-      [item.subjectId, section.id, academicYear.id, semester.id],
-    );
-    if (!offering) {
-      const offeringId = crypto.randomUUID();
-      await run(
-        db,
-        `INSERT INTO subjectOfferings (id, subjectId, academicYearId, semesterId, sectionId, schedule, room, status, createdAt)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          offeringId,
-          item.subjectId,
-          academicYear.id,
-          semester.id,
-          section.id,
-          "TBA",
-          "TBA",
-          "active",
-          Date.now(),
-        ],
-      );
-      offering = { id: offeringId };
-    }
-
-    const enrollment = await get(
+  let created = 0;
+  for (const offering of plan.autoOfferings) {
+    const existing = await get(
       db,
       "SELECT id FROM enrollments WHERE studentId = ? AND subjectOfferingId = ?",
       [student.id, offering.id],
     );
-    if (!enrollment) {
+    if (!existing) {
       await run(
         db,
-        "INSERT INTO enrollments (id, studentId, subjectOfferingId, status, enrolledAt) VALUES (?, ?, ?, ?, ?)",
-        [crypto.randomUUID(), student.id, offering.id, "enrolled", Date.now()],
+        "INSERT INTO enrollments (id, studentId, subjectOfferingId, status, enrolledAt) VALUES (?, ?, ?, 'enrolled', ?)",
+        [crypto.randomUUID(), student.id, offering.id, Date.now()],
       );
+      created += 1;
     }
   }
 
@@ -224,7 +319,18 @@ async function autoEnrollStudent(studentId, registration) {
     ["approved", Date.now(), "Registration approved", student.id],
   );
 
-  return { studentId: student.studentId, enrollmentCount: curriculum.length };
+  return {
+    studentId: student.studentId,
+    enrollmentCount: created,
+    eligibleOfferingCount: plan.expectedSubjectIds.size,
+    enrollmentStatus:
+      plan.reviewSubjectIds.length === 0 && plan.unavailableSubjectIds.length === 0
+        ? "complete"
+        : "partial",
+    reviewSubjectCount: plan.reviewSubjectIds.length,
+    unavailableSubjectCount: plan.unavailableSubjectIds.length,
+    coveredSubjectCount: plan.expectedSubjectIds.size,
+  };
 }
 
 async function reconcileStudentRegistrationState(studentId) {
@@ -541,6 +647,7 @@ async function processRegistrationApplication(
     const academicData = await getStudentRegistrationApplication(student.id);
     const registration = { ...student, ...academicData };
     const reviewedAt = Date.now();
+    let enrollmentSummary = null;
     if (action === "approve") {
       const validation = validateRegistrationPayload(registration);
       if (!validation.isValid) {
@@ -559,7 +666,7 @@ async function processRegistrationApplication(
       if (claimed.changes !== 1) {
         throw new ApplicationActionError(409, "Application has already been processed.");
       }
-      await autoEnrollStudent(student.studentId, registration);
+      enrollmentSummary = await autoEnrollStudent(student.studentId, registration);
       await run(db, "UPDATE students SET reviewedAt = ?, reviewNote = ? WHERE id = ?", [
         reviewedAt,
         note || "Registration approved",
@@ -569,7 +676,9 @@ async function processRegistrationApplication(
         student.studentId,
         "registration",
         "Registration Approved",
-        "Your registration has been approved and your enrollment has been generated.",
+        enrollmentSummary.enrollmentStatus === "complete"
+          ? "Your registration has been approved and your eligible subject offerings have been assigned."
+          : `Your registration has been approved with a partial enrollment. ${enrollmentSummary.reviewSubjectCount} subject(s) require academic review and ${enrollmentSummary.unavailableSubjectCount} curriculum subject(s) have no active offering.`,
         student.studentId,
       );
     } else {
@@ -601,6 +710,7 @@ async function processRegistrationApplication(
       id: student.id,
       studentId: student.studentId,
       status: action === "approve" ? "approved" : "rejected",
+      ...(enrollmentSummary ? { enrollment: enrollmentSummary } : {}),
     };
   });
 }
@@ -1162,6 +1272,68 @@ async function hasFinalizedGradesForCurrentTerm(studentUuid, context) {
   );
 }
 
+function targetMatchesContext(target, context) {
+  return (
+    target.academicYear === context.academicYear &&
+    target.yearLevel === context.yearLevel &&
+    getSemesterSequence(target.semester) === getSemesterSequence(context.semester)
+  );
+}
+
+async function getReenrollmentState(studentUuid) {
+  const activeContext = await getStudentCurrentContext(studentUuid);
+  if (!activeContext) return { current: null, target: null, ready: false };
+  if (await hasFinalizedGradesForCurrentTerm(studentUuid, activeContext)) {
+    return {
+      current: activeContext,
+      target: inferReenrollmentTarget(
+        {
+          academicYear: activeContext.academicYear,
+          yearLevel: activeContext.yearLevel,
+          semester: activeContext.semester,
+        },
+        new Date().getFullYear(),
+        activeContext.program,
+      ),
+      ready: true,
+    };
+  }
+
+  const previousContexts = await all(
+    db,
+    `SELECT DISTINCT a.code AS academicYear, a.id AS academicYearId,
+            sem.name AS semester, sem.id AS semesterId,
+            sec.yearLevel, p.name AS program
+     FROM enrollments e
+     JOIN subjectOfferings o ON o.id = e.subjectOfferingId
+     JOIN academicYears a ON a.id = o.academicYearId
+     JOIN semesters sem ON sem.id = o.semesterId
+     JOIN sections sec ON sec.id = o.sectionId
+     JOIN programs p ON p.id = sec.programId
+     WHERE e.studentId = ? AND e.status = 'enrolled'
+       AND NOT (o.academicYearId = ? AND o.semesterId = ?)
+     ORDER BY a.code DESC, sem.sequence DESC`,
+    [studentUuid, activeContext.academicYearId, activeContext.semesterId],
+  );
+  for (const context of previousContexts) {
+    if (!(await hasFinalizedGradesForCurrentTerm(studentUuid, context))) continue;
+    const target = inferReenrollmentTarget(
+      {
+        academicYear: context.academicYear,
+        yearLevel: context.yearLevel,
+        semester: context.semester,
+      },
+      new Date().getFullYear(),
+      context.program,
+    );
+    if (targetMatchesContext(target, activeContext)) {
+      return { current: context, target, ready: true, continuingPartialTerm: true };
+    }
+    break;
+  }
+  return { current: activeContext, target: null, ready: false };
+}
+
 async function getStudentRegistrationApplication(studentUuid) {
   const application = await get(
     db,
@@ -1295,7 +1467,8 @@ app.get(
   "/api/subject-offerings",
   requireJwtRole("admin", "registrar", "faculty"),
   async (req, res) => {
-    const { academicYear, semester, sectionId, facultyId, subjectId } = req.query;
+    const { academicYear, semester, sectionId, facultyId, subjectId, programName, yearLevel } =
+      req.query;
     let where = "1=1";
     const params = [];
     if (req.userContext.role === "faculty") {
@@ -1309,6 +1482,14 @@ app.get(
     if (semester) {
       where += " AND sem.name = ?";
       params.push(semester);
+    }
+    if (programName) {
+      where += " AND p.name = ?";
+      params.push(programName);
+    }
+    if (yearLevel) {
+      where += " AND sec.yearLevel = ?";
+      params.push(yearLevel);
     }
     if (sectionId) {
       where += " AND o.sectionId = ?";
@@ -1684,8 +1865,8 @@ app.get(
     );
     const students = await Promise.all(
       rows.map(async (student) => {
-        const context = await getStudentCurrentContext(student.id);
-        if (!context) {
+        const reenrollmentState = await getReenrollmentState(student.id);
+        if (!reenrollmentState.current) {
           return {
             ...student,
             eligibilityStatus: "ineligible",
@@ -1693,26 +1874,18 @@ app.get(
             canProcess: false,
           };
         }
-        const finalized = await hasFinalizedGradesForCurrentTerm(student.id, context);
-        if (!finalized) {
+        if (!reenrollmentState.ready) {
           return {
             ...student,
-            ...context,
+            ...reenrollmentState.current,
             eligibilityStatus: "manual_review",
             eligibilityReason:
               "One or more current-term enrollments have missing or unfinalized grades.",
             canProcess: false,
           };
         }
-        const inferred = inferReenrollmentTarget(
-          {
-            academicYear: context.academicYear,
-            yearLevel: context.yearLevel,
-            semester: context.semester,
-          },
-          new Date().getFullYear(),
-          context.program,
-        );
+        const context = reenrollmentState.current;
+        const inferred = reenrollmentState.target;
         const year = await get(db, "SELECT id FROM academicYears WHERE code = ?", [
           inferred.academicYear,
         ]);
@@ -1732,24 +1905,45 @@ app.get(
             canProcess: false,
           };
         }
-        const duplicate = await get(
-          db,
-          `SELECT COUNT(*) AS count
-           FROM enrollments e
-           JOIN subjectOfferings o ON o.id = e.subjectOfferingId
-           JOIN sections sec ON sec.id = o.sectionId
-           JOIN programs p ON p.id = sec.programId
-           WHERE e.studentId = ? AND e.status = 'enrolled'
-             AND o.academicYearId = ? AND o.semesterId = ?`,
-          [student.id, year.id, semester.id],
+        const programs = await all(db, "SELECT id, name FROM programs");
+        const programId = resolveProgramIdForStudent(context.program, programs);
+        if (!programId) {
+          return {
+            ...student,
+            ...context,
+            target: inferred,
+            eligibilityStatus: "manual_review",
+            eligibilityReason: "The student's program is not configured.",
+            canProcess: false,
+          };
+        }
+        const plan = await getEnrollmentPlan(
+          student.id,
+          programId,
+          inferred.yearLevel,
+          year.id,
+          semester.id,
+          inferred.semester,
         );
-        if (Number(duplicate?.count || 0) > 0) {
+        if (plan.curriculumSubjectIds.length === 0) {
+          return {
+            ...student,
+            ...context,
+            target: inferred,
+            eligibilityStatus: "manual_review",
+            eligibilityReason: "No curriculum exists for the target term.",
+            canProcess: false,
+          };
+        }
+        const needsReview =
+          plan.reviewSubjectIds.length > 0 || plan.unavailableSubjectIds.length > 0;
+        if (plan.autoOfferings.length === 0 && !needsReview) {
           return {
             ...student,
             ...context,
             target: inferred,
             eligibilityStatus: "processed",
-            eligibilityReason: "The student already has active enrollment in the target term.",
+            eligibilityReason: "All eligible offerings are already covered.",
             canProcess: false,
           };
         }
@@ -1758,7 +1952,11 @@ app.get(
           ...context,
           target: inferred,
           eligibilityStatus: "eligible",
-          eligibilityReason: "Applicable documented eligibility checks passed.",
+          eligibilityReason: needsReview
+            ? "Eligible offerings can be reconciled; some subjects require review or have no active offering."
+            : "Applicable documented eligibility checks passed.",
+          eligibleOfferingCount: plan.expectedSubjectIds.size,
+          enrollmentStatus: needsReview ? "partial" : "complete",
           canProcess: true,
         };
       }),
@@ -3226,32 +3424,105 @@ app.post(
   validateRequiredFields(["studentId"]),
   validateArrayField("offeringIds"),
   async (req, res) => {
-    const { studentId, offeringIds } = req.body;
+    const { studentId, offeringIds, academicYear, semester, programName, yearLevel } = req.body;
     const studentUuid = await resolveStudentUuid(studentId);
     if (!studentUuid) return res.status(404).json({ error: "Student not found" });
     const student = await get(db, "SELECT id FROM students WHERE id = ?", [studentUuid]);
     if (!student) return res.status(404).json({ error: "Student not found" });
 
-    // Validate all offerings exist
     const offerings = await all(
       db,
-      `SELECT o.id, sec.programId, sec.yearLevel, p.name AS programName
+      `SELECT o.id, o.subjectId, o.status, o.academicYearId, o.semesterId,
+              sec.programId, sec.yearLevel, sec.status AS sectionStatus,
+              p.name AS programName, ay.code AS academicYear, sem.name AS semester
        FROM subjectOfferings o
        JOIN sections sec ON sec.id = o.sectionId
        JOIN programs p ON p.id = sec.programId
+       JOIN academicYears ay ON ay.id = o.academicYearId
+       JOIN semesters sem ON sem.id = o.semesterId
        WHERE o.id IN (${offeringIds.map(() => "?").join(",")})`,
       offeringIds,
     );
     if (offerings.length !== offeringIds.length) {
       return res.status(400).json({ error: "One or more offering IDs are invalid" });
     }
+    const scope = offerings[0];
+    const hasEnrollmentContext = [academicYear, semester, programName, yearLevel].some(Boolean);
+    if (hasEnrollmentContext && !(academicYear && semester && programName && yearLevel)) {
+      return res
+        .status(400)
+        .json({ error: "Complete program, year level, and term context is required" });
+    }
     const invalidOffering = offerings.find(
-      (offering) => !isValidYearLevel(offering.programName, offering.yearLevel),
+      (offering) =>
+        offering.status !== "active" ||
+        offering.sectionStatus !== "active" ||
+        !isValidYearLevel(offering.programName, offering.yearLevel) ||
+        offering.programId !== scope.programId ||
+        offering.yearLevel !== scope.yearLevel ||
+        offering.academicYearId !== scope.academicYearId ||
+        offering.semesterId !== scope.semesterId ||
+        (programName && offering.programName !== programName) ||
+        (yearLevel && offering.yearLevel !== yearLevel) ||
+        (academicYear && offering.academicYear !== academicYear) ||
+        (semester && offering.semester !== semester),
     );
     if (invalidOffering) {
       return res.status(400).json({
-        error: `${invalidOffering.programName} does not permit fourth-year enrollments`,
+        error: "Selected offerings must be active and belong to one program, year level, and term",
       });
+    }
+    if (new Set(offerings.map((offering) => offering.subjectId)).size !== offerings.length) {
+      return res.status(400).json({ error: "Select no more than one section for each subject" });
+    }
+
+    const registrationApplication = await get(
+      db,
+      "SELECT programId FROM studentRegistrationApplications WHERE studentId = ?",
+      [studentUuid],
+    );
+    const currentContext = await getStudentCurrentContext(studentUuid);
+    const currentProgramId = currentContext
+      ? resolveProgramIdForStudent(
+          currentContext.program,
+          await all(db, "SELECT id, name FROM programs"),
+        )
+      : null;
+    const studentProgramId = registrationApplication?.programId || currentProgramId;
+    if (studentProgramId && studentProgramId !== scope.programId) {
+      return res.status(400).json({
+        error: "Selected offerings do not match the student's registered program",
+      });
+    }
+
+    let eligibleOfferingIds = new Set(offerings.map((offering) => offering.id));
+    if (hasEnrollmentContext) {
+      const plan = await getEnrollmentPlan(
+        studentUuid,
+        scope.programId,
+        scope.yearLevel,
+        scope.academicYearId,
+        scope.semesterId,
+        scope.semester,
+      );
+      if (plan.curriculumSubjectIds.length === 0) {
+        return res.status(400).json({ error: "No curriculum exists for the selected term" });
+      }
+      eligibleOfferingIds = new Set(plan.eligibleOfferings.map((offering) => offering.id));
+      const targetSubjectIds = new Set(plan.targetEnrollments.map((row) => row.subjectId));
+      const invalidCurriculumOffering = offerings.find(
+        (offering) =>
+          !plan.offerings.some((eligible) => eligible.id === offering.id) ||
+          plan.reviewSubjectIds.includes(offering.subjectId) ||
+          (plan.satisfiedSubjectIds.has(offering.subjectId) &&
+            !targetSubjectIds.has(offering.subjectId)),
+      );
+      if (invalidCurriculumOffering) {
+        return res.status(409).json({
+          error:
+            "A selected subject is outside the eligible enrollment set or requires academic review",
+        });
+      }
     }
 
     const created = [];
@@ -3262,6 +3533,7 @@ app.post(
         [studentUuid, off.id],
       );
       if (existing) continue;
+      if (!eligibleOfferingIds.has(off.id)) continue;
 
       const enrollment = {
         id: crypto.randomUUID(),
@@ -4557,24 +4829,17 @@ app.get(
       req.params.studentId,
     ]);
     if (!student) return res.status(404).json({ error: "Student not found" });
-    const current = await getStudentCurrentContext(student.id);
-    if (!current) {
+    const reenrollmentState = await getReenrollmentState(student.id);
+    if (!reenrollmentState.current) {
       return res.status(400).json({ error: "Student has no active enrollment context" });
     }
-    if (!(await hasFinalizedGradesForCurrentTerm(student.id, current))) {
+    if (!reenrollmentState.ready) {
       return res.status(409).json({
         error: "All current-term enrollments must have finalized grades before re-enrollment.",
       });
     }
-    const inferred = inferReenrollmentTarget(
-      {
-        academicYear: current.academicYear,
-        yearLevel: current.yearLevel,
-        semester: current.semester,
-      },
-      new Date().getFullYear(),
-      current.program,
-    );
+    const current = reenrollmentState.current;
+    const inferred = reenrollmentState.target;
     const ay = await get(db, "SELECT id FROM academicYears WHERE code = ?", [
       inferred.academicYear,
     ]);
@@ -4590,45 +4855,25 @@ app.get(
     }
     const programs = await all(db, "SELECT id, name FROM programs");
     const programId = resolveProgramIdForStudent(current.program, programs);
-    const curriculumSubjects = await all(
-      db,
-      `SELECT c.subjectId
-       FROM curriculum c
-       JOIN subjects s ON s.id = c.subjectId
-       WHERE c.programId = ? AND c.yearLevel = ? AND c.semester = ?`,
-      [programId, inferred.yearLevel, inferred.semester],
+    if (!programId) return res.status(400).json({ error: "Student program is not configured" });
+    const plan = await getEnrollmentPlan(
+      student.id,
+      programId,
+      inferred.yearLevel,
+      ay.id,
+      semester.id,
+      inferred.semester,
     );
-    const subjectIds = curriculumSubjects.map((item) => item.subjectId);
-    if (subjectIds.length === 0) {
-      return res.json({ target: inferred, offerings: [], totalUnits: 0 });
-    }
-    const placeholders = subjectIds.map(() => "?").join(",");
-    const offerings = await all(
-      db,
-      `SELECT o.id, s.code AS subjectCode, s.title AS subjectTitle, s.units,
-              o.schedule, o.room, o.status,
-              a.code AS academicYear, sem.name AS semester,
-              sec.name AS sectionName,
-              u.firstName || ' ' || u.lastName AS facultyName,
-              EXISTS (
-                SELECT 1 FROM enrollments e
-                WHERE e.studentId = ? AND e.subjectOfferingId = o.id
-                  AND e.status = 'enrolled'
-              ) AS alreadyEnrolled
-       FROM subjectOfferings o
-       JOIN subjects s ON s.id = o.subjectId
-       JOIN academicYears a ON a.id = o.academicYearId
-       JOIN semesters sem ON sem.id = o.semesterId
-       JOIN sections sec ON sec.id = o.sectionId
-       LEFT JOIN faculty f ON f.id = o.facultyId
-       LEFT JOIN users u ON u.id = f.userId
-       WHERE o.subjectId IN (${placeholders})
-         AND o.academicYearId = ? AND o.semesterId = ?
-         AND o.status = 'active'
-       ORDER BY s.code, sec.name`,
-      [student.id, ...subjectIds, ay.id, semester.id],
-    );
-    res.json({ target: inferred, offerings });
+    res.json({
+      target: inferred,
+      offerings: plan.eligibleOfferings,
+      enrollmentStatus:
+        plan.reviewSubjectIds.length === 0 && plan.unavailableSubjectIds.length === 0
+          ? "complete"
+          : "partial",
+      reviewSubjectCount: plan.reviewSubjectIds.length,
+      unavailableSubjectCount: plan.unavailableSubjectIds.length,
+    });
   },
 );
 
@@ -4640,6 +4885,7 @@ app.post("/api/students/reenroll/bulk", requireRole("admin", "registrar"), async
     return res.status(400).json({ error: "studentIds must contain at least one student" });
   }
   const successful = [];
+  const partial = [];
   const skipped = [];
   const rejected = [];
   const failed = [];
@@ -4653,27 +4899,20 @@ app.post("/api/students/reenroll/bulk", requireRole("admin", "registrar"), async
         rejected.push({ studentId, message: "Student not found" });
         continue;
       }
-      const current = await getStudentCurrentContext(student.id);
-      if (!current) {
+      const reenrollmentState = await getReenrollmentState(student.id);
+      if (!reenrollmentState.current) {
         rejected.push({ studentId, message: "No active enrollment context" });
         continue;
       }
-      if (!(await hasFinalizedGradesForCurrentTerm(student.id, current))) {
+      if (!reenrollmentState.ready) {
         rejected.push({
           studentId,
           message: "Missing or unfinalized current-term grades",
         });
         continue;
       }
-      const target = inferReenrollmentTarget(
-        {
-          academicYear: current.academicYear,
-          yearLevel: current.yearLevel,
-          semester: current.semester,
-        },
-        new Date().getFullYear(),
-        current.program,
-      );
+      const current = reenrollmentState.current;
+      const target = reenrollmentState.target;
       const programs = await all(db, "SELECT id, name FROM programs");
       const programId = resolveProgramIdForStudent(current.program, programs);
       const ay = await get(db, "SELECT id FROM academicYears WHERE code = ?", [
@@ -4689,76 +4928,21 @@ app.post("/api/students/reenroll/bulk", requireRole("admin", "registrar"), async
         rejected.push({ studentId, message: "Target academic term or program is invalid" });
         continue;
       }
-      const existingCount = await get(
-        db,
-        `SELECT COUNT(*) AS count
-           FROM enrollments e
-           JOIN subjectOfferings o ON o.id = e.subjectOfferingId
-           JOIN sections sec ON sec.id = o.sectionId
-           WHERE e.studentId = ? AND e.status = 'enrolled'
-             AND o.academicYearId = ? AND o.semesterId = ?
-             AND sec.programId = ?`,
-        [student.id, ay.id, semester.id, programId],
+      const plan = await getEnrollmentPlan(
+        student.id,
+        programId,
+        target.yearLevel,
+        ay.id,
+        semester.id,
+        target.semester,
       );
-      if (Number(existingCount?.count || 0) > 0) {
-        skipped.push({ studentId, message: "Already processed for the target term" });
-        continue;
-      }
-      const curriculumSubjects = await all(
-        db,
-        "SELECT subjectId FROM curriculum WHERE programId = ? AND yearLevel = ? AND semester = ?",
-        [programId, target.yearLevel, target.semester],
-      );
-      if (curriculumSubjects.length === 0) {
+      if (plan.curriculumSubjectIds.length === 0) {
         rejected.push({ studentId, message: "No curriculum exists for the target term" });
         continue;
       }
+      let created = 0;
       await withTransaction(db, async () => {
-        let section = await get(
-          db,
-          "SELECT id FROM sections WHERE programId = ? AND yearLevel = ? AND semesterId = ? AND academicYearId = ?",
-          [programId, target.yearLevel, semester.id, ay.id],
-        );
-        if (!section) {
-          const sectionId = crypto.randomUUID();
-          await run(
-            db,
-            `INSERT INTO sections
-               (id, code, name, programId, yearLevel, semesterId, academicYearId, status, createdAt)
-               VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
-            [
-              sectionId,
-              `Bulk-${studentId}-${target.yearLevel.replace(/\D/g, "")}-${ay.code}`,
-              `${target.yearLevel} ${target.semester}`,
-              programId,
-              target.yearLevel,
-              semester.id,
-              ay.id,
-              Date.now(),
-            ],
-          );
-          section = { id: sectionId };
-        }
-        let created = 0;
-        for (const curriculumSubject of curriculumSubjects) {
-          let offering = await get(
-            db,
-            `SELECT id FROM subjectOfferings
-               WHERE subjectId = ? AND sectionId = ? AND academicYearId = ? AND semesterId = ?
-                 AND status = 'active'`,
-            [curriculumSubject.subjectId, section.id, ay.id, semester.id],
-          );
-          if (!offering) {
-            const offeringId = crypto.randomUUID();
-            await run(
-              db,
-              `INSERT INTO subjectOfferings
-                 (id, subjectId, academicYearId, semesterId, sectionId, schedule, room, status, createdAt)
-                 VALUES (?, ?, ?, ?, ?, 'TBA', 'TBA', 'active', ?)`,
-              [offeringId, curriculumSubject.subjectId, ay.id, semester.id, section.id, Date.now()],
-            );
-            offering = { id: offeringId };
-          }
+        for (const offering of plan.autoOfferings) {
           const existing = await get(
             db,
             "SELECT id FROM enrollments WHERE studentId = ? AND subjectOfferingId = ?",
@@ -4774,22 +4958,42 @@ app.post("/api/students/reenroll/bulk", requireRole("admin", "registrar"), async
             created += 1;
           }
         }
-        await createNotificationRecord(
-          student.id,
-          "schedule",
-          "Re-enrollment Approved",
-          `You have been re-enrolled for ${target.academicYear} - ${target.semester}.`,
-          student.id,
-        );
-        await createActivityLog(
-          req.userContext.userId,
-          req.userContext.role,
-          "Bulk approved student re-enrollment",
-          `${studentId} -> ${target.academicYear} / ${target.semester}; enrollments=${created}`,
-          req.userContext.role,
-        );
+        if (created > 0) {
+          const isPartial =
+            plan.reviewSubjectIds.length > 0 || plan.unavailableSubjectIds.length > 0;
+          await createNotificationRecord(
+            student.id,
+            "schedule",
+            isPartial ? "Partial Re-enrollment Approved" : "Re-enrollment Approved",
+            isPartial
+              ? `You have been enrolled in ${created} eligible offering(s) for ${target.academicYear} - ${target.semester}. Some subjects require academic review or have no active offering.`
+              : `You have been re-enrolled for ${target.academicYear} - ${target.semester}.`,
+            student.id,
+          );
+          await createActivityLog(
+            req.userContext.userId,
+            req.userContext.role,
+            "Bulk approved student re-enrollment",
+            `${studentId} -> ${target.academicYear} / ${target.semester}; enrollments=${created}`,
+            req.userContext.role,
+          );
+        }
       });
-      successful.push({ studentId, target });
+      const enrollmentSummary = {
+        studentId,
+        target,
+        enrollmentsCreated: created,
+        eligibleOfferingCount: plan.expectedSubjectIds.size,
+        reviewSubjectCount: plan.reviewSubjectIds.length,
+        unavailableSubjectCount: plan.unavailableSubjectIds.length,
+      };
+      if (plan.reviewSubjectIds.length || plan.unavailableSubjectIds.length) {
+        partial.push(enrollmentSummary);
+      } else if (created === 0) {
+        skipped.push({ studentId, message: "Already fully enrolled in eligible offerings" });
+      } else {
+        successful.push(enrollmentSummary);
+      }
     } catch (error) {
       failed.push({
         studentId,
@@ -4797,7 +5001,19 @@ app.post("/api/students/reenroll/bulk", requireRole("admin", "registrar"), async
       });
     }
   }
-  res.json({ successful, rejected, skipped, failed });
+  res.json({
+    successful,
+    partial,
+    rejected,
+    skipped,
+    failed,
+    counts: {
+      fullyEnrolled: successful.length,
+      partiallyEnrolled: partial.length,
+      skipped: skipped.length,
+      failed: failed.length + rejected.length,
+    },
+  });
 });
 
 app.post(
@@ -4814,26 +5030,17 @@ app.post(
     if (!student) return res.status(404).json({ error: "Student not found" });
 
     // Get current context
-    const current = await getStudentCurrentContext(student.id);
-    if (!current)
+    const reenrollmentState = await getReenrollmentState(student.id);
+    if (!reenrollmentState.current)
       return res.status(400).json({ error: "Student has no active enrollment context" });
-    if (!(await hasFinalizedGradesForCurrentTerm(student.id, current))) {
+    if (!reenrollmentState.ready) {
       return res.status(409).json({
         error: "All current-term enrollments must have finalized grades before re-enrollment.",
       });
     }
+    const current = reenrollmentState.current;
 
-    const currentYear = new Date().getFullYear();
-    const inferredTarget = inferReenrollmentTarget(
-      {
-        academicYear: current.academicYear || `${currentYear}-${currentYear + 1}`,
-        yearLevel: current.yearLevel,
-        semester: current.semester,
-        programName: current.programName,
-      },
-      currentYear,
-      current.programName,
-    );
+    const inferredTarget = reenrollmentState.target;
 
     const target = {
       academicYear: req.body?.nextAcademicYear || inferredTarget.academicYear,
@@ -4866,152 +5073,121 @@ app.post(
       });
     }
 
-    const curriculumSubjects = await all(
-      db,
-      "SELECT subjectId FROM curriculum WHERE programId = ? AND yearLevel = ? AND semester = ?",
-      [programId, target.yearLevel, target.semester],
+    const plan = await getEnrollmentPlan(
+      student.id,
+      programId,
+      target.yearLevel,
+      ay.id,
+      sem.id,
+      target.semester,
     );
-    if (curriculumSubjects.length === 0) {
+    if (plan.curriculumSubjectIds.length === 0) {
       return res.status(400).json({ error: "No curriculum found for this year/semester" });
     }
-    let selectedOfferingIds = null;
+    let selectedOfferings;
     if (requestedOfferingIds) {
       if (requestedOfferingIds.length === 0) {
         return res.status(400).json({ error: "At least one subject offering must be selected" });
       }
-      const placeholders = requestedOfferingIds.map(() => "?").join(",");
-      const validOfferings = await all(
-        db,
-        `SELECT o.id, o.status, o.subjectId, o.academicYearId, o.semesterId,
-                sec.programId
-         FROM subjectOfferings o
-         JOIN sections sec ON sec.id = o.sectionId
-         WHERE o.id IN (${placeholders})`,
-        requestedOfferingIds,
+      const selected = plan.offerings.filter((offering) =>
+        requestedOfferingIds.includes(offering.id),
       );
-      if (validOfferings.length !== requestedOfferingIds.length) {
+      if (selected.length !== requestedOfferingIds.length) {
         return res.status(400).json({ error: "One or more subject offerings are invalid" });
       }
-      const invalidOffering = validOfferings.find(
+      const selectedSubjectIds = selected.map((offering) => offering.subjectId);
+      if (new Set(selectedSubjectIds).size !== selectedSubjectIds.length) {
+        return res.status(400).json({ error: "Select no more than one section for each subject" });
+      }
+      const targetSubjectIds = new Set(plan.targetEnrollments.map((row) => row.subjectId));
+      const blockedSelection = selected.find(
         (offering) =>
-          offering.status !== "active" ||
-          offering.academicYearId !== ay.id ||
-          offering.semesterId !== sem.id ||
-          offering.programId !== programId ||
-          !curriculumSubjects.some((subject) => subject.subjectId === offering.subjectId),
+          plan.reviewSubjectIds.includes(offering.subjectId) ||
+          (plan.satisfiedSubjectIds.has(offering.subjectId) &&
+            !targetSubjectIds.has(offering.subjectId)),
       );
-      if (invalidOffering) {
-        return res.status(400).json({
-          error:
-            "Selected offering is inactive, outside the target term, or outside the student's curriculum",
+      if (blockedSelection) {
+        return res.status(409).json({
+          error: "A selected subject has prior academic records and requires registrar review.",
         });
       }
-      for (const offering of validOfferings) {
-        const duplicate = await get(
-          db,
-          "SELECT id FROM enrollments WHERE studentId = ? AND subjectOfferingId = ?",
-          [student.id, offering.id],
-        );
-        if (duplicate) {
-          return res.status(409).json({ error: "Duplicate enrollment for a selected offering" });
-        }
+      selectedOfferings = selected.filter((offering) => !targetSubjectIds.has(offering.subjectId));
+    } else {
+      selectedOfferings = plan.autoOfferings;
+      if (selectedOfferings.length === 0) {
+        return res.status(409).json({
+          error: "No eligible active subject offerings are available for this term.",
+        });
       }
-      selectedOfferingIds = requestedOfferingIds;
     }
 
     let enrollmentsCreated = 0;
     await withTransaction(db, async () => {
-      let section = await get(
-        db,
-        "SELECT id FROM sections WHERE programId = ? AND yearLevel = ? AND semesterId = ? AND academicYearId = ?",
-        [programId, target.yearLevel, sem.id, ay.id],
-      );
-      if (!section) {
-        const sectionId = crypto.randomUUID();
-        const academicYearToken = target.academicYear.replace(/[^0-9]/g, "");
-        const sectionCode = `${target.yearLevel.slice(0, 2)}-${semesterSequence}-${academicYearToken}-${programId.slice(0, 4)}`;
-        await run(
-          db,
-          `INSERT INTO sections (id, code, name, programId, yearLevel, semesterId, academicYearId, status, createdAt)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            sectionId,
-            sectionCode,
-            `${target.yearLevel} ${target.semester}`,
-            programId,
-            target.yearLevel,
-            sem.id,
-            ay.id,
-            "active",
-            Date.now(),
-          ],
-        );
-        section = { id: sectionId };
-      }
-
-      const existingOfferings = await all(
-        db,
-        "SELECT id, subjectId FROM subjectOfferings WHERE sectionId = ? AND academicYearId = ? AND semesterId = ?",
-        [section.id, ay.id, sem.id],
-      );
-      const offeringsBySubject = new Map(
-        existingOfferings.map((offering) => [offering.subjectId, offering.id]),
-      );
-      for (const subject of curriculumSubjects) {
-        if (!offeringsBySubject.has(subject.subjectId)) {
-          const offeringId = crypto.randomUUID();
-          await run(
-            db,
-            `INSERT INTO subjectOfferings
-              (id, subjectId, academicYearId, semesterId, sectionId, schedule, room, status, createdAt)
-             VALUES (?, ?, ?, ?, ?, 'TBA', 'TBA', 'active', ?)`,
-            [offeringId, subject.subjectId, ay.id, sem.id, section.id, Date.now()],
-          );
-          offeringsBySubject.set(subject.subjectId, offeringId);
-        }
-      }
-
-      const offeringIds =
-        selectedOfferingIds ||
-        curriculumSubjects.map((subject) => offeringsBySubject.get(subject.subjectId));
-      if (offeringIds.length === 0 || offeringIds.some((offeringId) => !offeringId)) {
-        throw new Error("No subject offerings available for re-enrollment");
-      }
-
-      for (const offeringId of offeringIds) {
+      for (const offering of selectedOfferings) {
         const existing = await get(
           db,
           "SELECT id FROM enrollments WHERE studentId = ? AND subjectOfferingId = ?",
-          [student.id, offeringId],
+          [student.id, offering.id],
         );
         if (!existing) {
           await run(
             db,
             `INSERT INTO enrollments (id, studentId, subjectOfferingId, status, enrolledAt)
              VALUES (?, ?, ?, 'enrolled', ?)`,
-            [crypto.randomUUID(), student.id, offeringId, Date.now()],
+            [crypto.randomUUID(), student.id, offering.id, Date.now()],
           );
           enrollmentsCreated += 1;
         }
       }
 
-      await createNotificationRecord(
-        student.id,
-        "schedule",
-        "Re-enrollment Approved",
-        `You have been re-enrolled for ${target.academicYear} - ${target.semester} (${target.yearLevel}).`,
-        student.id,
-      );
-      await createActivityLog(
-        req.userContext.userId,
-        req.userContext.role,
-        "Approved student re-enrollment",
-        `${student.studentId} -> ${target.academicYear} / ${target.semester}`,
-        req.userContext.role,
-      );
+      if (enrollmentsCreated > 0) {
+        const selectedSubjectIds = new Set(selectedOfferings.map((offering) => offering.subjectId));
+        const remainingEligible = plan.eligibleOfferings.some(
+          (offering) => !selectedSubjectIds.has(offering.subjectId),
+        );
+        const isPartial =
+          remainingEligible ||
+          plan.reviewSubjectIds.length > 0 ||
+          plan.unavailableSubjectIds.length > 0;
+        await createNotificationRecord(
+          student.id,
+          "schedule",
+          isPartial ? "Partial Re-enrollment Approved" : "Re-enrollment Approved",
+          isPartial
+            ? `You have been enrolled in ${enrollmentsCreated} selected offering(s) for ${target.academicYear} - ${target.semester}. Your selection is partial or some subjects require registrar review.`
+            : `You have been re-enrolled for ${target.academicYear} - ${target.semester} (${target.yearLevel}).`,
+          student.id,
+        );
+        await createActivityLog(
+          req.userContext.userId,
+          req.userContext.role,
+          "Approved student re-enrollment",
+          `${student.studentId} -> ${target.academicYear} / ${target.semester}; enrollments=${enrollmentsCreated}`,
+          req.userContext.role,
+        );
+      }
     });
 
-    res.json({ studentId: student.studentId, target, enrollmentsCreated });
+    const selectedSubjectIds = new Set(selectedOfferings.map((offering) => offering.subjectId));
+    const remainingEligible = plan.eligibleOfferings.some(
+      (offering) => !selectedSubjectIds.has(offering.subjectId),
+    );
+    const enrollmentStatus =
+      remainingEligible || plan.reviewSubjectIds.length > 0 || plan.unavailableSubjectIds.length > 0
+        ? "partial"
+        : "complete";
+    res.json({
+      studentId: student.studentId,
+      target,
+      enrollmentsCreated,
+      eligibleOfferingCount: plan.expectedSubjectIds.size,
+      selectedOfferingCount: requestedOfferingIds
+        ? requestedOfferingIds.length
+        : selectedOfferings.length,
+      enrollmentStatus,
+      reviewSubjectCount: plan.reviewSubjectIds.length,
+      unavailableSubjectCount: plan.unavailableSubjectIds.length,
+    });
   },
 );
 
@@ -5915,14 +6091,50 @@ app.get(
   "/api/registrar/academic-performance",
   requireRole("admin", "registrar"),
   async (req, res) => {
-    const academicYearId = req.query.academicYearId ? String(req.query.academicYearId) : null;
-    const semesterId = req.query.semesterId ? String(req.query.semesterId) : null;
+    let academicYearId = req.query.academicYearId ? String(req.query.academicYearId) : null;
+    let semesterId = req.query.semesterId ? String(req.query.semesterId) : null;
     const programId = req.query.programId ? String(req.query.programId) : null;
     const yearLevel = req.query.yearLevel ? String(req.query.yearLevel) : null;
     const subjectId = req.query.subjectId ? String(req.query.subjectId) : null;
     const studentId = req.query.studentId ? String(req.query.studentId) : null;
     const gradeStatus = req.query.status ? String(req.query.status).toLowerCase() : null;
     const search = req.query.search ? String(req.query.search).trim().toLowerCase() : "";
+    const includeAllPeriods =
+      req.query.academicYearId === "all" || req.query.semesterId === "all";
+    if (academicYearId === "all") academicYearId = null;
+    if (semesterId === "all") semesterId = null;
+    if (!includeAllPeriods && !academicYearId && !semesterId) {
+      const currentContext = await getCurrentAcademicContext();
+      if (currentContext) {
+        academicYearId = currentContext.academicYear.id;
+        semesterId = currentContext.semester.id;
+      }
+    }
+
+    const validateId = async (table, id, label) => {
+      if (!id) return null;
+      const row = await get(db, `SELECT id FROM ${table} WHERE id = ?`, [id]);
+      if (!row) {
+        throw { status: 400, message: `Invalid ${label} ID` };
+      }
+    };
+    try {
+      await validateId("academicYears", academicYearId, "academic year");
+      await validateId("semesters", semesterId, "semester");
+      await validateId("programs", programId, "program");
+      await validateId("subjects", subjectId, "subject");
+      if (studentId) {
+        const student = await get(
+          db,
+          "SELECT id FROM students WHERE id = ? OR studentId = ? LIMIT 1",
+          [studentId, studentId],
+        );
+        if (!student) return res.status(404).json({ error: "Student not found" });
+      }
+    } catch (error) {
+      if (error?.status === 400) return res.status(400).json({ error: error.message });
+      throw error;
+    }
 
     const params = [];
     const filters = ["1 = 1"];
@@ -5961,7 +6173,7 @@ app.get(
       `SELECT e.id AS enrollmentId, s.id AS studentUuid, s.studentId, s.firstName, s.lastName,
               p.id AS programId, p.name AS program, sec.yearLevel,
               ay.id AS academicYearId, ay.code AS academicYear, sem.id AS semesterId, sem.name AS semester,
-              sub.id AS subjectId, sub.code AS subjectCode, sub.title AS subjectName,
+              sub.id AS subjectId, sub.code AS subjectCode, sub.title AS subjectName, sub.units,
               u.firstName || ' ' || u.lastName AS facultyName,
               g.id AS gradeId, g.grade, g.remarks, g.status AS gradeStatus, g.period,
               g.submittedAt,
@@ -5987,7 +6199,9 @@ app.get(
        LEFT JOIN grades g ON g.studentId = e.studentId
          AND g.subjectOfferingId = e.subjectOfferingId
          AND g.type = 'overall'
-       WHERE ${filters.join(" AND ")}
+         AND g.period = 'overall'
+       WHERE e.status IN ('enrolled', 'completed')
+         AND ${filters.join(" AND ")}
        ORDER BY ay.code DESC, sem.sequence, s.lastName, s.firstName, sub.code`,
       params,
     );
@@ -6013,7 +6227,7 @@ app.get(
         prelimGrade,
         midtermGrade,
         finalGrade,
-        gradeStatus,
+        gradeStatus: record.gradeStatus,
         status,
         remark:
           status === "passed"
@@ -6066,6 +6280,48 @@ app.get("/api/dashboard/registrar", requireRole("admin", "registrar"), async (re
     db,
     "SELECT COUNT(*) as cnt FROM students WHERE status = 'approved' AND EXISTS (SELECT 1 FROM enrollments e WHERE e.studentId = students.id AND e.status = 'enrolled')",
   );
+  const dashboardAcademicContext = await getCurrentAcademicContext();
+  const academicPerformance = await all(
+    db,
+    `SELECT s.id AS studentUuid, g.grade, g.status AS gradeStatus
+     FROM enrollments e
+     JOIN students s ON s.id = e.studentId
+     JOIN subjectOfferings o ON o.id = e.subjectOfferingId
+     LEFT JOIN grades g ON g.studentId = e.studentId
+       AND g.subjectOfferingId = e.subjectOfferingId
+       AND g.type = 'overall'
+       AND g.period = 'overall'
+     WHERE e.status IN ('enrolled', 'completed')
+       AND o.academicYearId = ?
+       AND o.semesterId = ?`,
+    [
+      dashboardAcademicContext?.academicYear?.id,
+      dashboardAcademicContext?.semester?.id,
+    ],
+  );
+  const failingRecords = academicPerformance.filter(
+    (record) =>
+      record.gradeStatus === "finalized" &&
+      record.grade !== null &&
+      Number(record.grade) < 75,
+  );
+  const failingStudents = new Set(failingRecords.map((record) => record.studentUuid)).size;
+  const failingSubjectRecords = failingRecords.length;
+  const incompleteStudents = new Set(
+    academicPerformance
+      .filter((record) => record.gradeStatus === "draft")
+      .map((record) => record.studentUuid),
+  ).size;
+  const pendingStudents = new Set(
+    academicPerformance
+      .filter((record) => record.gradeStatus === "submitted")
+      .map((record) => record.studentUuid),
+  ).size;
+  const noGradeStudents = new Set(
+    academicPerformance
+      .filter((record) => record.gradeStatus == null)
+      .map((record) => record.studentUuid),
+  ).size;
 
   const activityRows = await all(
     db,
@@ -6179,6 +6435,11 @@ app.get("/api/dashboard/registrar", requireRole("admin", "registrar"), async (re
     assignedFaculty: assignedFaculty?.cnt || 0,
     programsOffered: programsOffered?.cnt || 0,
     eligibleReenrollment: eligibleReenrollment?.cnt || 0,
+    failingStudents,
+    failingSubjectRecords,
+    incompleteStudents,
+    pendingStudents,
+    noGradeStudents,
     recentActivities,
   });
 });

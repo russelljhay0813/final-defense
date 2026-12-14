@@ -28,6 +28,11 @@ const initialStats: RegistrarDashboardStats = {
   assignedFaculty: 0,
   programsOffered: 0,
   eligibleReenrollment: 0,
+  failingStudents: 0,
+  failingSubjectRecords: 0,
+  incompleteStudents: 0,
+  pendingStudents: 0,
+  noGradeStudents: 0,
   recentActivities: [],
 };
 
@@ -159,6 +164,37 @@ function RegistrarDashboard() {
             </Link>
           </motion.div>
         ))}
+      </div>
+
+      <div className="rounded-xl border bg-card p-5 shadow-sm">
+        <div className="mb-4 flex items-center justify-between">
+          <div>
+            <h2 className="font-heading text-sm font-semibold text-card-foreground">
+              Academic Performance
+            </h2>
+            <p className="text-xs text-muted-foreground">Finalized and outstanding grade records</p>
+          </div>
+          <Link
+            to="/dashboard/registrar/students"
+            className="text-xs font-medium text-accent hover:underline"
+          >
+            View student performance
+          </Link>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          {[
+            ["Students with failing grades", stats.failingStudents],
+            ["Failed subject records", stats.failingSubjectRecords],
+            ["Incomplete grades", stats.incompleteStudents],
+            ["Pending grades", stats.pendingStudents],
+            ["No grade recorded", stats.noGradeStudents],
+          ].map(([label, value]) => (
+            <div key={String(label)} className="rounded-lg border bg-muted/30 p-3">
+              <p className="text-xs text-muted-foreground">{label}</p>
+              <p className="mt-1 text-2xl font-bold text-foreground">{value}</p>
+            </div>
+          ))}
+        </div>
       </div>
 
       {loadError && (

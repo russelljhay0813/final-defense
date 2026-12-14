@@ -54,6 +54,21 @@ function closeDatabase(db) {
   });
 }
 
+async function getFixtureOfferings(db) {
+  return dbAll(
+    db,
+    `SELECT MIN(o.id) AS id, o.subjectId
+     FROM subjectOfferings o
+     JOIN sections section ON section.id = o.sectionId
+     WHERE section.programId = ? AND section.yearLevel = ?
+       AND section.academicYearId = ? AND section.semesterId = ?
+       AND section.status = 'active' AND o.status = 'active'
+     GROUP BY o.subjectId
+     ORDER BY o.subjectId`,
+    [fixture.programId, fixture.yearLevel, fixture.academicYearId, fixture.semesterId],
+  );
+}
+
 async function findFreePort() {
   const server = createServer();
   await new Promise((resolve, reject) => {
@@ -412,8 +427,13 @@ test("approves valid applications through enrollment and blocks incomplete or du
     "SELECT COUNT(*) AS count FROM enrollments WHERE studentId = ?",
     [valid.id],
   );
+  const expectedOfferings = await getFixtureOfferings(db);
   assert.equal(student.status, "approved");
-  assert.ok(enrollments.count > 0);
+  assert.equal(
+    enrollments.count,
+    new Set(expectedOfferings.map((offering) => offering.subjectId)).size,
+  );
+  assert.equal(approved.data.application.enrollment.enrollmentStatus, "complete");
   await closeDatabase(db);
 
   const duplicate = await request(
@@ -448,6 +468,41 @@ test("approves valid applications through enrollment and blocks incomplete or du
   await closeDatabase(afterFailure);
 });
 
+test("registration approval reconciles a single existing enrollment", async () => {
+  const application = applicationIds[7];
+  const db = openTestDatabase();
+  const offerings = await getFixtureOfferings(db);
+  assert.ok(offerings.length > 1, "the fixture term should have multiple active offerings");
+  await dbRun(
+    db,
+    `INSERT INTO enrollments (id, studentId, subjectOfferingId, status, enrolledAt)
+     VALUES (?, ?, ?, 'enrolled', ?)`,
+    [crypto.randomUUID(), application.id, offerings[0].id, Date.now()],
+  );
+  await closeDatabase(db);
+
+  const response = await request(
+    "POST",
+    `/api/registrar/applications/${application.id}/action`,
+    { action: "approve" },
+    adminToken,
+  );
+  assert.equal(response.status, 200, JSON.stringify(response.data));
+  assert.equal(response.data.application.enrollment.enrollmentStatus, "complete");
+
+  const verifyDb = openTestDatabase();
+  const enrollmentCount = await dbGet(
+    verifyDb,
+    "SELECT COUNT(*) AS count FROM enrollments WHERE studentId = ?",
+    [application.id],
+  );
+  assert.equal(
+    enrollmentCount.count,
+    new Set(offerings.map((offering) => offering.subjectId)).size,
+  );
+  await closeDatabase(verifyDb);
+});
+
 test("requires rejection reason and stores rejection status and note", async () => {
   const application = applicationIds[2];
   const missingReason = await request(
@@ -474,6 +529,31 @@ test("requires rejection reason and stores rejection status and note", async () 
 });
 
 test("bulk actions isolate records, report failures, and reject eligible records", async () => {
+  const partiallySeeded = applicationIds[4];
+  const setupDb = openTestDatabase();
+  const offerings = await getFixtureOfferings(setupDb);
+  assert.ok(offerings.length > 2, "the fixture term should have enough offerings for this case");
+  const missingSubjectId = offerings[offerings.length - 1].subjectId;
+  await dbRun(
+    setupDb,
+    `INSERT INTO enrollments (id, studentId, subjectOfferingId, status, enrolledAt)
+     VALUES (?, ?, ?, 'enrolled', ?)`,
+    [crypto.randomUUID(), partiallySeeded.id, offerings[0].id, Date.now()],
+  );
+  await dbRun(
+    setupDb,
+    `INSERT INTO enrollments (id, studentId, subjectOfferingId, status, enrolledAt)
+     VALUES (?, ?, ?, 'enrolled', ?)`,
+    [crypto.randomUUID(), partiallySeeded.id, offerings[1].id, Date.now()],
+  );
+  await dbRun(
+    setupDb,
+    `UPDATE subjectOfferings SET status = 'inactive'
+     WHERE subjectId = ? AND academicYearId = ? AND semesterId = ?`,
+    [missingSubjectId, fixture.academicYearId, fixture.semesterId],
+  );
+  await closeDatabase(setupDb);
+
   const bulkApprove = await request(
     "POST",
     "/api/registrar/applications/bulk",
@@ -482,8 +562,31 @@ test("bulk actions isolate records, report failures, and reject eligible records
   );
   assert.equal(bulkApprove.status, 200);
   assert.equal(bulkApprove.data.successful.length, 1);
+  assert.equal(
+    bulkApprove.data.successful[0].enrollment.enrollmentStatus,
+    "partial",
+    "approval should identify curriculum subjects without active offerings",
+  );
   assert.equal(bulkApprove.data.failed.length, 1);
   assert.equal(bulkApprove.data.failed[0].id, applicationIds[3].id);
+
+  const restoreDb = openTestDatabase();
+  await dbRun(
+    restoreDb,
+    `UPDATE subjectOfferings SET status = 'active'
+     WHERE subjectId = ? AND academicYearId = ? AND semesterId = ?`,
+    [missingSubjectId, fixture.academicYearId, fixture.semesterId],
+  );
+  const reconciledCount = await dbGet(
+    restoreDb,
+    "SELECT COUNT(*) AS count FROM enrollments WHERE studentId = ?",
+    [partiallySeeded.id],
+  );
+  assert.equal(
+    reconciledCount.count,
+    new Set(offerings.map((offering) => offering.subjectId)).size - 1,
+  );
+  await closeDatabase(restoreDb);
 
   const bulkReject = await request(
     "POST",
@@ -525,8 +628,8 @@ test("exports filtered CSV safely and keeps counts synchronized", async () => {
   const counts = await request("GET", "/api/registrar/applications/counts", null, adminToken);
   assert.equal(counts.status, 200);
   assert.equal(counts.data.total, 105);
-  assert.equal(counts.data.pending, 101);
-  assert.equal(counts.data.approved, 2);
+  assert.equal(counts.data.pending, 100);
+  assert.equal(counts.data.approved, 3);
   assert.equal(counts.data.rejected, 2);
   const db = openTestDatabase();
   const sqlCounts = await dbAll(

@@ -10,6 +10,7 @@ import {
   fetchReenrollmentOfferings,
   reenrollStudent,
   type EligibleFacultyEvaluation,
+  type ReenrollmentResult,
   type ReenrollmentOffering,
 } from "@/lib/api";
 import { StudentBreadcrumb } from "@/components/StudentBreadcrumb";
@@ -38,6 +39,15 @@ function StudentEnrollment() {
     { code: string; title: string; units: number }[]
   >([]);
   const [availableOfferings, setAvailableOfferings] = useState<ReenrollmentOffering[]>([]);
+  const [reenrollmentAvailability, setReenrollmentAvailability] = useState<{
+    enrollmentStatus: "complete" | "partial";
+    reviewSubjectCount: number;
+    unavailableSubjectCount: number;
+  } | null>(null);
+  const [reenrollmentTarget, setReenrollmentTarget] = useState<ReenrollmentResult["target"] | null>(
+    null,
+  );
+  const [offeringsLoading, setOfferingsLoading] = useState(false);
   const [selectedOfferingIds, setSelectedOfferingIds] = useState<Set<string>>(new Set());
   const [evaluationAssignments, setEvaluationAssignments] = useState<EligibleFacultyEvaluation[]>(
     [],
@@ -151,21 +161,43 @@ function StudentEnrollment() {
 
   useEffect(() => {
     if (!showReenrollModal || !user?.studentId) return;
+    let active = true;
+    setOfferingsLoading(true);
     fetchReenrollmentOfferings(user.studentId)
       .then((data) => {
-        setAvailableOfferings(
-          data.offerings.filter(
-            (offering) =>
-              offering.status === "active" &&
-              !(offering.alreadyEnrolled === true || Number(offering.alreadyEnrolled || 0) > 0),
-          ),
-        );
+        if (!active) return;
+        setAvailableOfferings(data.offerings);
+        setReenrollmentTarget(data.target);
+        setReenrollmentAvailability({
+          enrollmentStatus: data.enrollmentStatus,
+          reviewSubjectCount: data.reviewSubjectCount,
+          unavailableSubjectCount: data.unavailableSubjectCount,
+        });
       })
-      .catch(() => setAvailableOfferings([]));
+      .catch((error: unknown) => {
+        if (active) {
+          setAvailableOfferings([]);
+          setReenrollmentTarget(null);
+          setReenrollmentAvailability(null);
+          import("sonner").then(({ toast }) => {
+            toast.error(
+              error instanceof Error ? error.message : "Could not load eligible offerings.",
+            );
+          });
+        }
+      })
+      .finally(() => {
+        if (active) setOfferingsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [showReenrollModal, user?.studentId]);
 
   const handleReenroll = async () => {
     if (!nextSemesterInfo || !user?.studentId) return;
+    const target = reenrollmentTarget;
+    if (!target) return;
     if (availableOfferings.length > 0 && selectedOfferingIds.size === 0) {
       import("sonner").then(({ toast }) => {
         toast.error("Select at least one subject offering.");
@@ -173,14 +205,19 @@ function StudentEnrollment() {
       return;
     }
     try {
-      await reenrollStudent(user.studentId, {
-        nextYear: nextSemesterInfo.yearLevel,
-        nextSemester: nextSemesterInfo.semester,
+      const result = await reenrollStudent(user.studentId, {
+        nextAcademicYear: target.academicYear,
+        nextYear: target.yearLevel,
+        nextSemester: target.semester,
         offeringIds: selectedOfferingIds.size > 0 ? Array.from(selectedOfferingIds) : undefined,
       });
       setShowReenrollModal(false);
       import("sonner").then(({ toast }) => {
-        toast.success("Re-enrollment submitted successfully.");
+        toast.success(
+          result.enrollmentStatus === "partial"
+            ? "Partial re-enrollment recorded. Remaining subjects require another selection or registrar review."
+            : "Re-enrollment submitted successfully.",
+        );
       });
     } catch (err: unknown) {
       import("sonner").then(({ toast }) => {
@@ -202,7 +239,12 @@ function StudentEnrollment() {
         <div className="flex flex-wrap justify-start gap-2 sm:justify-end">
           {canReenroll && (
             <button
-              onClick={() => setShowReenrollModal(true)}
+              onClick={() => {
+                setSelectedOfferingIds(new Set());
+                setReenrollmentAvailability(null);
+                setReenrollmentTarget(null);
+                setShowReenrollModal(true);
+              }}
               className="inline-flex items-center gap-2 rounded-lg border bg-background px-4 py-2 text-sm font-semibold text-foreground hover:bg-muted"
             >
               <RefreshCw className="h-4 w-4" /> Apply for Re-enrollment
@@ -336,13 +378,27 @@ function StudentEnrollment() {
               <div className="rounded-lg bg-muted/50 p-4 space-y-2">
                 <p className="text-sm font-medium text-foreground">Next Semester:</p>
                 <p className="text-sm text-muted-foreground">
-                  {nextSemesterInfo.yearLevel} - {nextSemesterInfo.semester}
+                  {reenrollmentTarget
+                    ? `${reenrollmentTarget.academicYear} · ${reenrollmentTarget.yearLevel} · ${reenrollmentTarget.semester}`
+                    : "Loading target term..."}
                 </p>
                 <p className="text-xs text-muted-foreground mt-2">
-                  You will be automatically enrolled in the curriculum subjects for this term.
+                  Select the offerings you intend to take. Selecting fewer than all eligible
+                  offerings records a partial enrollment.
                 </p>
               </div>
-              {availableOfferings.length > 0 ? (
+              {reenrollmentAvailability?.enrollmentStatus === "partial" && (
+                <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-foreground">
+                  {reenrollmentAvailability.reviewSubjectCount} subject(s) require registrar review;{" "}
+                  {reenrollmentAvailability.unavailableSubjectCount} curriculum subject(s) have no
+                  active offering.
+                </p>
+              )}
+              {offeringsLoading ? (
+                <p className="rounded-lg border bg-muted/30 p-3 text-xs text-muted-foreground">
+                  Loading eligible subject offerings...
+                </p>
+              ) : availableOfferings.length > 0 ? (
                 <div className="max-h-64 overflow-y-auto rounded-lg border bg-muted/30 p-3">
                   <p className="mb-2 text-xs font-medium text-muted-foreground">
                     Select subject offerings:
@@ -398,6 +454,7 @@ function StudentEnrollment() {
                 </button>
                 <button
                   onClick={handleReenroll}
+                  disabled={offeringsLoading || availableOfferings.length === 0}
                   className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90"
                 >
                   Confirm Re-enrollment

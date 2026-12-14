@@ -1,22 +1,48 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { motion } from "framer-motion";
-import { Search, Eye, Pencil, Archive } from "lucide-react";
-import { getRegistrations, REGISTRATIONS_EVENT } from "@/lib/registrations-store";
-import { updateStudent, fetchEnrollments, fetchRegistrarAcademicPerformance } from "@/lib/api";
+import { Search, Eye, Pencil, Archive, Download } from "lucide-react";
+import {
+  getRegistrations,
+  REGISTRATIONS_EVENT,
+  type StudentRegistration,
+} from "@/lib/registrations-store";
+import {
+  updateStudent,
+  fetchEnrollments,
+  fetchRegistrarAcademicPerformance,
+  fetchAcademicMetadata,
+  fetchEligibleReenrollments,
+  type AcademicMetadata,
+  type StudentEnrollment,
+  type RegistrarAcademicPerformanceRecord,
+  type EligibleReenrollment,
+} from "@/lib/api";
 import { toast } from "sonner";
+import * as XLSX from "xlsx";
+import {
+  buildFailingGradeExportRows,
+  createFailingGradePdf,
+  createFailingGradeWorkbook,
+} from "@/lib/failing-grade-exports";
 
 export const Route = createFileRoute("/dashboard/registrar/students")({
   component: RegistrarStudents,
 });
 
 function RegistrarStudents() {
-  const [students, setStudents] = useState<any[]>([]);
-  const [enrollments, setEnrollments] = useState<any[]>([]);
+  const [students, setStudents] = useState<StudentRegistration[]>([]);
+  const [enrollments, setEnrollments] = useState<StudentEnrollment[]>([]);
   const [search, setSearch] = useState("");
-  const [selectedStudent, setSelectedStudent] = useState<any | null>(null);
+  const [selectedStudent, setSelectedStudent] = useState<StudentRegistration | null>(null);
   const [editMode, setEditMode] = useState(false);
-  const [editForm, setEditForm] = useState<any>({});
+  const [editForm, setEditForm] = useState<{
+    program?: string;
+    yearLevel?: string;
+    semester?: string;
+    contactNumber?: string | null;
+    address?: string | null;
+  }>({});
   const [performanceSummary, setPerformanceSummary] = useState({
     failingStudents: 0,
     failingSubjectRecords: 0,
@@ -24,7 +50,15 @@ function RegistrarStudents() {
     pendingStudents: 0,
     noGradeStudents: 0,
   });
-  const [performanceRecords, setPerformanceRecords] = useState<any[]>([]);
+  const [performanceRecords, setPerformanceRecords] = useState<
+    RegistrarAcademicPerformanceRecord[]
+  >([]);
+  const [academicMetadata, setAcademicMetadata] = useState<AcademicMetadata | null>(null);
+  const [academicYearId, setAcademicYearId] = useState("all");
+  const [semesterId, setSemesterId] = useState("all");
+  const [programId, setProgramId] = useState("all");
+  const [performanceSearch, setPerformanceSearch] = useState("");
+  const [eligibleReenrollments, setEligibleReenrollments] = useState<EligibleReenrollment[]>([]);
 
   const loadStudents = async () => {
     try {
@@ -44,15 +78,20 @@ function RegistrarStudents() {
     }
   };
 
-  const loadPerformance = async () => {
+  const loadPerformance = useCallback(async () => {
     try {
-      const data = await fetchRegistrarAcademicPerformance();
+      const data = await fetchRegistrarAcademicPerformance({
+        academicYearId,
+        semesterId,
+        programId: programId === "all" ? undefined : programId,
+        search: performanceSearch || undefined,
+      });
       setPerformanceSummary(data.summary);
       setPerformanceRecords(data.records);
     } catch {
       // Keep the page usable if the performance endpoint is temporarily unavailable.
     }
-  };
+  }, [academicYearId, semesterId, programId, performanceSearch]);
 
   useEffect(() => {
     loadStudents();
@@ -65,14 +104,33 @@ function RegistrarStudents() {
       window.removeEventListener(REGISTRATIONS_EVENT, onChange);
       window.removeEventListener("storage", onChange);
     };
+  }, [loadPerformance]);
+
+  useEffect(() => {
+    fetchAcademicMetadata()
+      .then((metadata) => {
+        setAcademicMetadata(metadata);
+        if (metadata.currentContext) {
+          setAcademicYearId(metadata.currentContext.academicYearId);
+          setSemesterId(metadata.currentContext.semesterId);
+        }
+      })
+      .catch(() => setAcademicMetadata(null));
+    fetchEligibleReenrollments()
+      .then(setEligibleReenrollments)
+      .catch(() => setEligibleReenrollments([]));
   }, []);
+
+  useEffect(() => {
+    loadPerformance();
+  }, [loadPerformance]);
 
   const filtered = students.filter((s) => {
     const q = search.toLowerCase();
     return (
       `${s.firstName} ${s.lastName}`.toLowerCase().includes(q) ||
       s.studentId.toLowerCase().includes(q) ||
-      s.program.toLowerCase().includes(q)
+      (s.program ?? "").toLowerCase().includes(q)
     );
   });
 
@@ -85,24 +143,24 @@ function RegistrarStudents() {
     return hasEnrollment ? "Enrolled" : "Pending Enrollment";
   };
 
-  const handleView = (student: any) => {
+  const handleView = (student: StudentRegistration) => {
     setSelectedStudent(student);
     setEditMode(false);
   };
 
-  const handleEdit = (student: any) => {
+  const handleEdit = (student: StudentRegistration) => {
     setSelectedStudent(student);
     setEditMode(true);
     setEditForm({
       program: student.program,
       yearLevel: student.yearLevel,
       semester: student.semester,
-      contactNumber: student.contactNumber,
-      address: student.address,
+      contactNumber: student.contactNumber ?? "",
+      address: student.address ?? "",
     });
   };
 
-  const handleArchive = async (student: any) => {
+  const handleArchive = async (student: StudentRegistration) => {
     if (!confirm(`Archive registration for ${student.firstName} ${student.lastName}?`)) return;
     try {
       await updateStudent(student.studentId, { status: "archived" });
@@ -123,6 +181,73 @@ function RegistrarStudents() {
     } catch {
       toast.error("Failed to update registration");
     }
+  };
+
+  const failingRecords = performanceRecords.filter((record) => record.status === "failed");
+  const failingStudents = Array.from(
+    failingRecords
+      .reduce<
+        Map<
+          string,
+          RegistrarAcademicPerformanceRecord & {
+            failedSubjects: RegistrarAcademicPerformanceRecord[];
+          }
+        >
+      >((map, record) => {
+        const existing = map.get(record.studentUuid) || {
+          ...record,
+          failedSubjects: [] as RegistrarAcademicPerformanceRecord[],
+        };
+        existing.failedSubjects.push(record);
+        map.set(record.studentUuid, existing);
+        return map;
+      }, new Map())
+      .values(),
+  );
+  const availableSemesters =
+    academicYearId === "all"
+      ? (academicMetadata?.semesters ?? [])
+      : (academicMetadata?.semesters.filter(
+          (semester) => semester.academicYearId === academicYearId,
+        ) ?? []);
+
+  const exportRows = buildFailingGradeExportRows(performanceRecords);
+
+  const exportExcel = () => {
+    if (exportRows.length === 0) {
+      toast.error("No finalized failing-grade records to export.");
+      return;
+    }
+    const workbook = createFailingGradeWorkbook(performanceRecords);
+    const bytes = XLSX.write(workbook, { bookType: "xlsx", type: "array" });
+    const blob = new Blob([bytes], {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "PIAT_Failing_Grades.xlsx";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const exportPdf = () => {
+    if (exportRows.length === 0) {
+      toast.error("No finalized failing-grade records to export.");
+      return;
+    }
+    const doc = createFailingGradePdf(performanceRecords);
+    const blob = doc.output("blob");
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "PIAT_Failing_Grades.pdf";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   return (
@@ -149,6 +274,160 @@ function RegistrarStudents() {
             <p className="mt-1 text-2xl font-bold text-foreground">{value}</p>
           </div>
         ))}
+      </div>
+
+      <div className="rounded-xl border bg-card p-4 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-heading text-sm font-semibold text-foreground">
+              Students with Finalized Failing Grades
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              Exact failed subjects and academic periods
+            </p>
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={exportExcel}
+              className="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium text-foreground hover:bg-muted"
+            >
+              <Download className="h-3.5 w-3.5" /> Excel
+            </button>
+            <button
+              type="button"
+              onClick={exportPdf}
+              className="inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium text-foreground hover:bg-muted"
+            >
+              <Download className="h-3.5 w-3.5" /> PDF
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <input
+            value={performanceSearch}
+            onChange={(event) => setPerformanceSearch(event.target.value)}
+            placeholder="Search failing students or subjects..."
+            className="rounded-lg border bg-background px-3 py-2 text-sm"
+          />
+          <select
+            value={academicYearId}
+            onChange={(event) => {
+              setAcademicYearId(event.target.value);
+              setSemesterId("all");
+            }}
+            className="rounded-lg border bg-background px-3 py-2 text-sm"
+          >
+            <option value="all">All academic years</option>
+            {academicMetadata?.years.map((year) => (
+              <option key={year.id} value={year.id}>
+                {year.code}
+              </option>
+            ))}
+          </select>
+          <select
+            value={semesterId}
+            onChange={(event) => setSemesterId(event.target.value)}
+            className="rounded-lg border bg-background px-3 py-2 text-sm"
+          >
+            <option value="all">All semesters</option>
+            {availableSemesters.map((semester) => (
+              <option key={semester.id} value={semester.id}>
+                {semester.name}
+              </option>
+            ))}
+          </select>
+          <select
+            value={programId}
+            onChange={(event) => setProgramId(event.target.value)}
+            className="rounded-lg border bg-background px-3 py-2 text-sm"
+          >
+            <option value="all">All programs</option>
+            {academicMetadata?.programs.map((program) => (
+              <option key={program.id} value={program.id}>
+                {program.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="mt-4 overflow-x-auto">
+          <table className="w-full min-w-[850px] text-sm">
+            <thead>
+              <tr className="border-b bg-muted/50">
+                <th className="px-3 py-2 text-left text-xs font-medium text-muted-foreground">
+                  Student
+                </th>
+                <th className="px-3 py-2 text-left text-xs font-medium text-muted-foreground">
+                  Program
+                </th>
+                <th className="px-3 py-2 text-left text-xs font-medium text-muted-foreground">
+                  Failed Subjects
+                </th>
+                <th className="px-3 py-2 text-left text-xs font-medium text-muted-foreground">
+                  Status
+                </th>
+                <th className="px-3 py-2 text-left text-xs font-medium text-muted-foreground">
+                  Action
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {failingStudents.map((student) => {
+                const registration = students.find((item) => item.studentId === student.studentId);
+                return (
+                  <tr key={student.studentUuid} className="border-b last:border-0">
+                    <td className="px-3 py-3">
+                      <p className="font-medium text-foreground">
+                        {student.firstName} {student.lastName}
+                      </p>
+                      <p className="text-xs text-muted-foreground">{student.studentId}</p>
+                    </td>
+                    <td className="px-3 py-3 text-muted-foreground">
+                      {student.program || "—"} · {student.yearLevel || "—"}
+                    </td>
+                    <td className="px-3 py-3">
+                      <p className="font-medium text-foreground">{student.failedSubjects.length}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {student.failedSubjects
+                          .map((record: RegistrarAcademicPerformanceRecord) => record.subjectCode)
+                          .join(", ")}
+                      </p>
+                    </td>
+                    <td className="px-3 py-3">
+                      <span className="rounded-full bg-destructive/10 px-2 py-1 text-xs font-medium text-destructive">
+                        Failed
+                      </span>
+                    </td>
+                    <td className="px-3 py-3">
+                      {registration ? (
+                        <button
+                          type="button"
+                          onClick={() => handleView(registration)}
+                          className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium hover:bg-muted"
+                        >
+                          <Eye className="h-3.5 w-3.5" /> View Details
+                        </button>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">
+                          Registration unavailable
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+              {failingStudents.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="px-3 py-8 text-center text-muted-foreground">
+                    No students have finalized failing grades for the selected filters.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       <div className="relative max-w-md">
@@ -329,7 +608,7 @@ function RegistrarStudents() {
                         <label className="text-xs text-muted-foreground">Contact Number</label>
                         <input
                           className="mt-1 w-full rounded-lg border bg-background px-3 py-2 text-sm"
-                          value={editForm.contactNumber}
+                          value={editForm.contactNumber ?? ""}
                           onChange={(e) =>
                             setEditForm({ ...editForm, contactNumber: e.target.value })
                           }
@@ -339,7 +618,7 @@ function RegistrarStudents() {
                         <label className="text-xs text-muted-foreground">Address</label>
                         <input
                           className="mt-1 w-full rounded-lg border bg-background px-3 py-2 text-sm"
-                          value={editForm.address}
+                          value={editForm.address ?? ""}
                           onChange={(e) => setEditForm({ ...editForm, address: e.target.value })}
                         />
                       </div>
@@ -376,46 +655,128 @@ function RegistrarStudents() {
                     <p className="mb-2 text-xs font-medium text-muted-foreground">
                       Academic Performance
                     </p>
-                    {performanceRecords.filter(
-                      (record) => record.studentId === selectedStudent.studentId,
-                    ).length === 0 ? (
-                      <p className="text-xs text-muted-foreground">
-                        No academic grade records found.
-                      </p>
-                    ) : (
-                      <div className="space-y-2">
-                        {performanceRecords
-                          .filter((record) => record.studentId === selectedStudent.studentId)
-                          .slice(0, 12)
-                          .map((record) => (
-                            <div
-                              key={record.enrollmentId}
-                              className="grid gap-1 rounded-md border p-2 text-xs"
-                            >
-                              <span>
-                                {record.subjectCode} - {record.subjectName} ({record.academicYear},{" "}
-                                {record.semester})
-                              </span>
-                              <span className="text-muted-foreground">
-                                Prelim: {record.prelimGrade ?? "—"} | Midterm:{" "}
-                                {record.midtermGrade ?? "—"} | Final: {record.finalGrade ?? "—"} |
-                                Overall: {record.grade ?? "—"} | Faculty:{" "}
-                                {record.facultyName || "Not assigned"}
-                              </span>
-                              <span className="font-medium">
-                                {record.remark} |{" "}
-                                {record.gradeStatus === "finalized"
-                                  ? "Finalized"
-                                  : record.gradeStatus === "submitted"
-                                    ? "Submitted"
-                                    : record.gradeStatus === "draft"
-                                      ? "Draft"
-                                      : "No grade status"}
-                              </span>
-                            </div>
-                          ))}
-                      </div>
-                    )}
+                    {(() => {
+                      const eligibility = eligibleReenrollments.find(
+                        (item) => item.studentId === selectedStudent.studentId,
+                      );
+                      return (
+                        <div className="mb-3 rounded-lg border bg-muted/30 p-3">
+                          <p className="text-xs text-muted-foreground">Re-enrollment eligibility</p>
+                          <p className="mt-1 text-sm font-semibold text-foreground">
+                            {eligibility?.eligibilityStatus === "eligible"
+                              ? "Eligible"
+                              : eligibility?.eligibilityStatus === "ineligible"
+                                ? "Ineligible"
+                                : eligibility?.eligibilityStatus === "manual_review"
+                                  ? "Manual review"
+                                  : eligibility?.eligibilityStatus === "processed"
+                                    ? "Processed"
+                                    : "Pending"}
+                          </p>
+                          <p className="text-xs text-muted-foreground">
+                            {eligibility?.eligibilityReason ||
+                              "Requires review using existing PIAT eligibility rules."}
+                          </p>
+                        </div>
+                      );
+                    })()}
+                    <div className="mb-3">
+                      <p className="mb-2 text-xs font-semibold text-destructive">Failed Subjects</p>
+                      {performanceRecords.filter(
+                        (record) =>
+                          record.studentId === selectedStudent.studentId &&
+                          record.status === "failed",
+                      ).length === 0 ? (
+                        <p className="text-xs text-muted-foreground">
+                          No finalized failed subjects.
+                        </p>
+                      ) : (
+                        <div className="space-y-2">
+                          {performanceRecords
+                            .filter(
+                              (record) =>
+                                record.studentId === selectedStudent.studentId &&
+                                record.status === "failed",
+                            )
+                            .map((record) => (
+                              <div
+                                key={record.enrollmentId}
+                                className="grid gap-1 rounded-md border border-destructive/30 p-2 text-xs"
+                              >
+                                <span className="font-medium text-foreground">
+                                  {record.subjectCode} - {record.subjectName}
+                                </span>
+                                <span className="text-muted-foreground">
+                                  Units: {record.units ?? "—"} | {record.academicYear} -{" "}
+                                  {record.semester} | Faculty:{" "}
+                                  {record.facultyName || "Not assigned"}
+                                </span>
+                                <span className="text-muted-foreground">
+                                  Prelim: {record.prelimGrade ?? "—"} | Midterm:{" "}
+                                  {record.midtermGrade ?? "—"} | Final: {record.finalGrade ?? "—"} |
+                                  Overall: {record.grade ?? "—"} | Finalized
+                                </span>
+                              </div>
+                            ))}
+                        </div>
+                      )}
+                    </div>
+                    <div className="space-y-3">
+                      {[
+                        ["Passed Subjects", "passed"],
+                        ["Failed Subjects", "failed"],
+                        ["Incomplete Grades", "incomplete"],
+                        ["Pending Grades", "pending"],
+                        ["No Grade Recorded", "no_grade"],
+                      ].map(([categoryLabel, categoryStatus]) => {
+                        const categoryRecords = performanceRecords.filter(
+                          (record) =>
+                            record.studentId === selectedStudent.studentId &&
+                            record.status === categoryStatus,
+                        );
+                        return (
+                          <div key={categoryStatus}>
+                            <p className="mb-1 text-xs font-semibold text-foreground">
+                              {categoryLabel}
+                            </p>
+                            {categoryRecords.length === 0 ? (
+                              <p className="text-xs text-muted-foreground">No records.</p>
+                            ) : (
+                              <div className="space-y-2">
+                                {categoryRecords.map((record) => (
+                                  <div
+                                    key={record.enrollmentId}
+                                    className="grid gap-1 rounded-md border p-2 text-xs"
+                                  >
+                                    <span className="font-medium text-foreground">
+                                      {record.subjectCode} - {record.subjectName} (
+                                      {record.academicYear}, {record.semester})
+                                    </span>
+                                    <span className="text-muted-foreground">
+                                      Units: {record.units ?? "—"} | Prelim:{" "}
+                                      {record.prelimGrade ?? "—"} | Midterm:{" "}
+                                      {record.midtermGrade ?? "—"} | Final:{" "}
+                                      {record.finalGrade ?? "—"} | Overall: {record.grade ?? "—"} |
+                                      Faculty: {record.facultyName || "Not assigned"}
+                                    </span>
+                                    <span className="font-medium">
+                                      {record.remark} |{" "}
+                                      {record.gradeStatus === "finalized"
+                                        ? "Finalized"
+                                        : record.gradeStatus === "submitted"
+                                          ? "Submitted"
+                                          : record.gradeStatus === "draft"
+                                            ? "Draft"
+                                            : "No grade status"}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
               </div>

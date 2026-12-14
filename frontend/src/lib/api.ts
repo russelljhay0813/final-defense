@@ -123,6 +123,8 @@ export interface SubjectOffering {
 export async function fetchSubjectOfferings(filters?: {
   academicYear?: string;
   semester?: string;
+  programName?: string;
+  yearLevel?: string;
   sectionId?: string;
   facultyId?: string;
   subjectId?: string;
@@ -130,6 +132,8 @@ export async function fetchSubjectOfferings(filters?: {
   const params = new URLSearchParams();
   if (filters?.academicYear) params.set("academicYear", filters.academicYear);
   if (filters?.semester) params.set("semester", filters.semester);
+  if (filters?.programName) params.set("programName", filters.programName);
+  if (filters?.yearLevel) params.set("yearLevel", filters.yearLevel);
   if (filters?.sectionId) params.set("sectionId", filters.sectionId);
   if (filters?.facultyId) params.set("facultyId", filters.facultyId);
   if (filters?.subjectId) params.set("subjectId", filters.subjectId);
@@ -745,6 +749,10 @@ export async function fetchEnrollments(
 export async function createEnrollments(data: {
   studentId: string; // human-readable studentId
   offeringIds: string[]; // array of subjectOffering UUIDs
+  academicYear?: string;
+  semester?: string;
+  programName?: string;
+  yearLevel?: string;
 }): Promise<StudentEnrollment[]> {
   return request<StudentEnrollment[]>("/api/enrollments", {
     method: "POST",
@@ -902,8 +910,14 @@ export async function saveAttendanceRecord(attendance: {
 export async function enrollStudent(
   studentId: string,
   offeringIds: string[],
+  context?: {
+    academicYear?: string;
+    semester?: string;
+    programName?: string;
+    yearLevel?: string;
+  },
 ): Promise<StudentEnrollment[]> {
-  return createEnrollments({ studentId, offeringIds });
+  return createEnrollments({ studentId, offeringIds, ...context });
 }
 
 export async function addOrUpdateGrade(
@@ -1270,6 +1284,8 @@ export interface EligibleReenrollment {
   eligibilityStatus?: "eligible" | "ineligible" | "manual_review" | "processed";
   eligibilityReason?: string;
   canProcess?: boolean;
+  eligibleOfferingCount?: number;
+  enrollmentStatus?: "complete" | "partial";
 }
 
 export async function fetchEligibleReenrollments(): Promise<EligibleReenrollment[]> {
@@ -1284,6 +1300,11 @@ export interface ReenrollmentResult {
     semester: string;
   };
   enrollmentsCreated: number;
+  eligibleOfferingCount?: number;
+  selectedOfferingCount?: number;
+  enrollmentStatus: "complete" | "partial";
+  reviewSubjectCount?: number;
+  unavailableSubjectCount?: number;
 }
 
 export async function reenrollStudent(
@@ -1316,17 +1337,40 @@ export interface ReenrollmentOffering {
   alreadyEnrolled?: number | boolean;
 }
 
-export async function fetchReenrollmentOfferings(
-  studentId: string,
-): Promise<{ target: ReenrollmentResult["target"]; offerings: ReenrollmentOffering[] }> {
+export async function fetchReenrollmentOfferings(studentId: string): Promise<{
+  target: ReenrollmentResult["target"];
+  offerings: ReenrollmentOffering[];
+  enrollmentStatus: "complete" | "partial";
+  reviewSubjectCount: number;
+  unavailableSubjectCount: number;
+}> {
   return request(`/api/students/${encodeURIComponent(studentId)}/reenrollment-offerings`);
 }
 
 export async function bulkReenrollStudents(studentIds: string[]): Promise<{
-  successful: Array<{ studentId: string; target: ReenrollmentResult["target"] }>;
+  successful: Array<{
+    studentId: string;
+    target: ReenrollmentResult["target"];
+    enrollmentsCreated: number;
+    eligibleOfferingCount: number;
+  }>;
+  partial: Array<{
+    studentId: string;
+    target: ReenrollmentResult["target"];
+    enrollmentsCreated: number;
+    eligibleOfferingCount: number;
+    reviewSubjectCount: number;
+    unavailableSubjectCount: number;
+  }>;
   rejected: Array<{ studentId: string; message: string }>;
   skipped: Array<{ studentId: string; message: string }>;
   failed: Array<{ studentId: string; message: string }>;
+  counts: {
+    fullyEnrolled: number;
+    partiallyEnrolled: number;
+    skipped: number;
+    failed: number;
+  };
 }> {
   return request("/api/students/reenroll/bulk", {
     method: "POST",
@@ -1334,11 +1378,53 @@ export async function bulkReenrollStudents(studentIds: string[]): Promise<{
   });
 }
 
+export interface RegistrarAcademicPerformanceRecord {
+  enrollmentId: string;
+  studentUuid: string;
+  studentId: string;
+  firstName: string;
+  lastName: string;
+  programId: string;
+  program: string;
+  yearLevel: string;
+  academicYearId: string;
+  academicYear: string;
+  semesterId: string;
+  semester: string;
+  subjectId: string;
+  subjectCode: string;
+  subjectName: string;
+  units: number | null;
+  facultyName: string | null;
+  gradeId: string | null;
+  grade: number | null;
+  remarks: string | null;
+  gradeStatus: "draft" | "submitted" | "finalized" | null;
+  period: string | null;
+  submittedAt: number | null;
+  prelimGrade: number | null;
+  midtermGrade: number | null;
+  finalGrade: number | null;
+  status: "passed" | "failed" | "incomplete" | "pending" | "no_grade";
+  remark: "Passed" | "Failed" | "Incomplete" | "Pending" | "No Grade Recorded";
+}
+
+export interface RegistrarAcademicPerformanceSummary {
+  failingStudents: number;
+  failingSubjectRecords: number;
+  incompleteStudents: number;
+  pendingStudents: number;
+  noGradeStudents: number;
+}
+
 export async function fetchRegistrarAcademicPerformance(
   filters: {
     academicYearId?: string;
     semesterId?: string;
     programId?: string;
+    yearLevel?: string;
+    subjectId?: string;
+    studentId?: string;
     status?: string;
     search?: string;
   } = {},
@@ -1349,14 +1435,8 @@ export async function fetchRegistrarAcademicPerformance(
   });
   const suffix = params.size > 0 ? `?${params.toString()}` : "";
   return request<{
-    summary: {
-      failingStudents: number;
-      failingSubjectRecords: number;
-      incompleteStudents: number;
-      pendingStudents: number;
-      noGradeStudents: number;
-    };
-    records: any[];
+    summary: RegistrarAcademicPerformanceSummary;
+    records: RegistrarAcademicPerformanceRecord[];
   }>(`/api/registrar/academic-performance${suffix}`);
 }
 
@@ -1464,6 +1544,11 @@ export interface RegistrarDashboardStats {
   assignedFaculty: number;
   programsOffered: number;
   eligibleReenrollment: number;
+  failingStudents: number;
+  failingSubjectRecords: number;
+  incompleteStudents: number;
+  pendingStudents: number;
+  noGradeStudents: number;
   recentActivities: { type: string; message: string; actor?: string; date: string | null }[];
 }
 
