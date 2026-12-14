@@ -1,5 +1,6 @@
 const API_BASE = import.meta.env.VITE_API_BASE ?? "";
 const REQUEST_TIMEOUT = 15000;
+const MAX_CONCURRENT_PAGE_REQUESTS = 4;
 
 export class ApiRequestError extends Error {
   details?: Record<string, string>;
@@ -82,14 +83,25 @@ async function requestAllPages<T>(path: string, params: URLSearchParams): Promis
   const firstPage = await request<{ data: T[]; totalPages: number }>(`${path}?${params}`);
   if (firstPage.totalPages <= 1) return firstPage.data;
 
-  const remainingPages = await Promise.all(
-    Array.from({ length: firstPage.totalPages - 1 }, (_, index) => {
-      const pageParams = new URLSearchParams(params);
-      pageParams.set("page", String(index + 2));
-      return request<{ data: T[] }>(`${path}?${pageParams}`);
-    }),
-  );
-  return [firstPage.data, ...remainingPages.map((page) => page.data)].flat();
+  const pages = [firstPage.data];
+  for (let firstPageNumber = 2; firstPageNumber <= firstPage.totalPages;) {
+    const pageNumbers = Array.from(
+      {
+        length: Math.min(MAX_CONCURRENT_PAGE_REQUESTS, firstPage.totalPages - firstPageNumber + 1),
+      },
+      (_, index) => firstPageNumber + index,
+    );
+    const remainingPages = await Promise.all(
+      pageNumbers.map((pageNumber) => {
+        const pageParams = new URLSearchParams(params);
+        pageParams.set("page", String(pageNumber));
+        return request<{ data: T[] }>(`${path}?${pageParams}`);
+      }),
+    );
+    pages.push(...remainingPages.map((page) => page.data));
+    firstPageNumber += pageNumbers.length;
+  }
+  return pages.flat();
 }
 
 // ---------- NEW: Subject Offerings ----------

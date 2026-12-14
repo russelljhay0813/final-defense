@@ -504,6 +504,26 @@ test("registrar offering filters scope results and direct enrollment rejects sta
   });
   assert.equal(valid.status, 201, JSON.stringify(valid.data));
   assert.equal(valid.data.length, 1);
+  const enrollmentListing = await request(
+    "GET",
+    `/api/enrollments?studentId=${encodeURIComponent(student.studentId)}`,
+  );
+  assert.equal(enrollmentListing.status, 200, JSON.stringify(enrollmentListing.data));
+  const restoredEnrollment = enrollmentListing.data.data.find(
+    (enrollment) => enrollment.subjectOfferingId === termFixture.targetOfferings[0].id,
+  );
+  assert.ok(restoredEnrollment);
+  assert.equal(restoredEnrollment.academicYearId, termFixture.academicYearId);
+  assert.equal(restoredEnrollment.semesterId, termFixture.targetSemesterId);
+  const historicalCor = await request(
+    "GET",
+    `/api/cor/${student.studentId}?academicYearId=${termFixture.academicYearId}&semesterId=${termFixture.targetSemesterId}`,
+  );
+  assert.equal(historicalCor.status, 200, JSON.stringify(historicalCor.data));
+  assert.deepEqual(
+    historicalCor.data.subjects.map((subject) => subject.subjectCode),
+    [termFixture.targetOfferings[0].subjectCode],
+  );
   const duplicate = await request("POST", "/api/enrollments", {
     studentId: student.studentId,
     offeringIds: [termFixture.targetOfferings[0].id],

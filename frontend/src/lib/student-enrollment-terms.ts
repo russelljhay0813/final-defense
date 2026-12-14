@@ -11,6 +11,14 @@ export interface StudentEnrollmentTerm {
   totalUnits: number;
 }
 
+export interface StudentEnrollmentPeriod {
+  key: string;
+  academicYearId: string;
+  academicYear: string;
+  semesterId: string;
+  semester: string;
+}
+
 const semesterOrder = (semester: string) => {
   const value = semester.toLowerCase();
   if (value.includes("1st") || value.includes("first")) return 1;
@@ -18,6 +26,35 @@ const semesterOrder = (semester: string) => {
   if (value.includes("summer")) return 3;
   return 4;
 };
+
+export function getStudentEnrollmentPeriods(
+  enrollments: StudentEnrollment[],
+): StudentEnrollmentPeriod[] {
+  const periods = new Map<string, StudentEnrollmentPeriod>();
+  for (const enrollment of enrollments) {
+    if (enrollment.status !== "enrolled" || !enrollment.academicYearId || !enrollment.semesterId) {
+      continue;
+    }
+    const academicYear = enrollment.academicYearCode || enrollment.academicYear || "—";
+    const semester = enrollment.semesterName || enrollment.semester || "—";
+    const key = `${enrollment.academicYearId}|${enrollment.semesterId}`;
+    if (!periods.has(key)) {
+      periods.set(key, {
+        key,
+        academicYearId: enrollment.academicYearId,
+        academicYear,
+        semesterId: enrollment.semesterId,
+        semester,
+      });
+    }
+  }
+
+  return [...periods.values()].sort((left, right) => {
+    const leftYear = Number(left.academicYear.match(/\d{4}/)?.[0] ?? 0);
+    const rightYear = Number(right.academicYear.match(/\d{4}/)?.[0] ?? 0);
+    return rightYear - leftYear || semesterOrder(right.semester) - semesterOrder(left.semester);
+  });
+}
 
 export function groupStudentEnrollments(enrollments: StudentEnrollment[]): StudentEnrollmentTerm[] {
   const groups = new Map<string, StudentEnrollmentTerm>();

@@ -3311,7 +3311,10 @@ app.get(
        s.lastName AS studentLastName,
        sub.code AS subjectCode, sub.title AS subjectTitle,
        a.code AS academicYear,
+       a.id AS academicYearId,
        sem.name AS semester,
+       sem.id AS semesterId,
+       sec.yearLevel,
       p.name AS programName,
        sec.name AS sectionName,
        o.schedule,
@@ -3526,35 +3529,37 @@ app.post(
     }
 
     const created = [];
-    for (const off of offerings) {
-      const existing = await get(
-        db,
-        "SELECT id FROM enrollments WHERE studentId = ? AND subjectOfferingId = ?",
-        [studentUuid, off.id],
-      );
-      if (existing) continue;
-      if (!eligibleOfferingIds.has(off.id)) continue;
+    await withTransaction(db, async () => {
+      for (const off of offerings) {
+        const existing = await get(
+          db,
+          "SELECT id FROM enrollments WHERE studentId = ? AND subjectOfferingId = ?",
+          [studentUuid, off.id],
+        );
+        if (existing) continue;
+        if (!eligibleOfferingIds.has(off.id)) continue;
 
-      const enrollment = {
-        id: crypto.randomUUID(),
-        studentId: studentUuid,
-        subjectOfferingId: off.id,
-        status: "enrolled",
-        enrolledAt: Date.now(),
-      };
-      await run(
-        db,
-        `INSERT INTO enrollments (id, studentId, subjectOfferingId, status, enrolledAt) VALUES (?, ?, ?, ?, ?)`,
-        [
-          enrollment.id,
-          enrollment.studentId,
-          enrollment.subjectOfferingId,
-          enrollment.status,
-          enrollment.enrolledAt,
-        ],
-      );
-      created.push(enrollment);
-    }
+        const enrollment = {
+          id: crypto.randomUUID(),
+          studentId: studentUuid,
+          subjectOfferingId: off.id,
+          status: "enrolled",
+          enrolledAt: Date.now(),
+        };
+        await run(
+          db,
+          `INSERT INTO enrollments (id, studentId, subjectOfferingId, status, enrolledAt) VALUES (?, ?, ?, ?, ?)`,
+          [
+            enrollment.id,
+            enrollment.studentId,
+            enrollment.subjectOfferingId,
+            enrollment.status,
+            enrollment.enrolledAt,
+          ],
+        );
+        created.push(enrollment);
+      }
+    });
 
     await createActivityLog(
       req.userContext?.userId || "system",

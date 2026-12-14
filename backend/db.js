@@ -386,6 +386,7 @@ async function createFkIndexes(db) {
     "CREATE INDEX IF NOT EXISTS idx_subjectOfferings_facultyId ON subjectOfferings(facultyId)",
     "CREATE INDEX IF NOT EXISTS idx_enrollments_studentId ON enrollments(studentId)",
     "CREATE INDEX IF NOT EXISTS idx_enrollments_offeringId ON enrollments(subjectOfferingId)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_enrollments_student_offering_unique ON enrollments(studentId, subjectOfferingId)",
     "CREATE INDEX IF NOT EXISTS idx_grades_studentId ON grades(studentId)",
     "CREATE INDEX IF NOT EXISTS idx_grades_offeringId ON grades(subjectOfferingId)",
     "CREATE INDEX IF NOT EXISTS idx_attendance_studentId ON attendance(studentId)",

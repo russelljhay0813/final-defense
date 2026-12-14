@@ -2,9 +2,10 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { Printer } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
-import { fetchCor, type CorData } from "@/lib/api";
+import { fetchCor, fetchEnrollments, type CorData, type StudentEnrollment } from "@/lib/api";
 import { StudentBreadcrumb } from "@/components/StudentBreadcrumb";
 import { Button } from "@/components/ui/button";
+import { getStudentEnrollmentPeriods } from "@/lib/student-enrollment-terms";
 
 export const Route = createFileRoute("/dashboard/student/cor")({
   component: StudentCor,
@@ -13,12 +14,30 @@ export const Route = createFileRoute("/dashboard/student/cor")({
 function StudentCor() {
   const { user } = useAuth();
   const [data, setData] = useState<CorData | null>(null);
+  const [enrollments, setEnrollments] = useState<StudentEnrollment[]>([]);
+  const [selectedAcademicYearId, setSelectedAcademicYearId] = useState("");
+  const [selectedSemesterId, setSelectedSemesterId] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const periods = getStudentEnrollmentPeriods(enrollments);
+  const academicYears = [
+    ...new Map(
+      periods.map((period) => [
+        period.academicYearId,
+        { id: period.academicYearId, label: period.academicYear },
+      ]),
+    ).values(),
+  ];
+  const selectedYearPeriods = periods.filter(
+    (period) => period.academicYearId === selectedAcademicYearId,
+  );
 
   useEffect(() => {
     let active = true;
     setData(null);
+    setEnrollments([]);
+    setSelectedAcademicYearId("");
+    setSelectedSemesterId("");
     setError("");
     if (!user?.studentId) {
       setLoading(false);
@@ -27,7 +46,39 @@ function StudentCor() {
       };
     }
     setLoading(true);
-    fetchCor(user.studentId)
+    fetchEnrollments({ studentId: user.studentId, status: "enrolled" })
+      .then((result) => {
+        if (!active) return;
+        setEnrollments(result);
+        const [latestPeriod] = getStudentEnrollmentPeriods(result);
+        if (latestPeriod) {
+          setSelectedAcademicYearId(latestPeriod.academicYearId);
+          setSelectedSemesterId(latestPeriod.semesterId);
+        } else {
+          setError("No active enrollment period is available for your COR.");
+          setLoading(false);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        setError(err instanceof Error ? err.message : "Unable to load enrollment periods.");
+        setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user?.studentId]);
+
+  useEffect(() => {
+    let active = true;
+    if (!user?.studentId || !selectedAcademicYearId || !selectedSemesterId) return;
+    setLoading(true);
+    setData(null);
+    setError("");
+    fetchCor(user.studentId, {
+      academicYearId: selectedAcademicYearId,
+      semesterId: selectedSemesterId,
+    })
       .then((result) => {
         if (active) setData(result);
       })
@@ -40,7 +91,13 @@ function StudentCor() {
     return () => {
       active = false;
     };
-  }, [user?.studentId]);
+  }, [user?.studentId, selectedAcademicYearId, selectedSemesterId]);
+
+  const handleAcademicYearChange = (academicYearId: string) => {
+    const firstPeriod = periods.find((period) => period.academicYearId === academicYearId);
+    setSelectedAcademicYearId(academicYearId);
+    setSelectedSemesterId(firstPeriod?.semesterId || "");
+  };
 
   return (
     <div className="space-y-4">
@@ -56,6 +113,40 @@ function StudentCor() {
             Print COR
           </Button>
         )}
+      </div>
+      <div className="grid gap-3 rounded-lg border bg-card p-4 sm:grid-cols-2">
+        <label className="space-y-1 text-sm font-medium">
+          Academic Year
+          <select
+            aria-label="Academic Year"
+            className="w-full rounded-md border bg-background px-3 py-2 font-normal"
+            value={selectedAcademicYearId}
+            onChange={(event) => handleAcademicYearChange(event.target.value)}
+            disabled={academicYears.length === 0}
+          >
+            {academicYears.map((year) => (
+              <option key={year.id} value={year.id}>
+                {year.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="space-y-1 text-sm font-medium">
+          Semester
+          <select
+            aria-label="Semester"
+            className="w-full rounded-md border bg-background px-3 py-2 font-normal"
+            value={selectedSemesterId}
+            onChange={(event) => setSelectedSemesterId(event.target.value)}
+            disabled={selectedYearPeriods.length === 0}
+          >
+            {selectedYearPeriods.map((period) => (
+              <option key={period.semesterId} value={period.semesterId}>
+                {period.semester}
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
       {loading ? (
         <p className="rounded-lg border p-8 text-center text-sm text-muted-foreground">

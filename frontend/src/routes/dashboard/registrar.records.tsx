@@ -54,6 +54,77 @@ function sumDistinctEnrollmentUnits(enrollments: StudentEnrollment[]): number {
   return Array.from(unitsByOffering.values()).reduce((total, units) => total + units, 0);
 }
 
+interface AcademicRecordDisplayRow {
+  id: string;
+  subjectCode: string;
+  subjectTitle: string;
+  academicPeriod: string;
+  grade: GradeEntry | null;
+  status: string;
+}
+
+function buildAcademicRecordRows(
+  enrollments: StudentEnrollment[],
+  grades: GradeEntry[],
+  offerings: SubjectOffering[],
+): AcademicRecordDisplayRow[] {
+  const enrollmentOfferingIds = new Set(
+    enrollments.map((enrollment) => enrollment.subjectOfferingId),
+  );
+  const enrollmentRows: AcademicRecordDisplayRow[] = [];
+  for (const enrollment of enrollments) {
+    const offering = offerings.find((item) => item.id === enrollment.subjectOfferingId);
+    const matchingGrades = grades.filter(
+      (grade) => grade.subjectOfferingId === enrollment.subjectOfferingId,
+    );
+    const academicPeriod = [
+      enrollment.semesterName || enrollment.semester,
+      enrollment.academicYearCode || enrollment.academicYear,
+    ]
+      .filter(Boolean)
+      .join(", ");
+    const row = {
+      subjectCode: enrollment.subjectCode || offering?.subjectCode || "—",
+      subjectTitle: enrollment.subjectTitle || offering?.subjectTitle || "Unknown",
+      academicPeriod: academicPeriod || "—",
+    };
+
+    if (matchingGrades.length === 0) {
+      enrollmentRows.push({
+        id: enrollment.id,
+        ...row,
+        grade: null,
+        status: enrollment.status,
+      });
+      continue;
+    }
+
+    for (const grade of matchingGrades) {
+      enrollmentRows.push({
+        id: grade.id,
+        ...row,
+        grade,
+        status: grade.status || enrollment.status,
+      });
+    }
+  }
+  const gradeOnlyRows: AcademicRecordDisplayRow[] = grades
+    .filter((grade) => !enrollmentOfferingIds.has(grade.subjectOfferingId))
+    .map((grade) => {
+      const offering = offerings.find((item) => item.id === grade.subjectOfferingId);
+      return {
+        id: grade.id,
+        subjectCode: grade.subjectCode || offering?.subjectCode || "—",
+        subjectTitle: grade.subjectTitle || offering?.subjectTitle || "Unknown",
+        academicPeriod: "—",
+        grade,
+        status: grade.status || "unknown",
+      };
+    });
+
+  return [...enrollmentRows, ...gradeOnlyRows];
+}
+
 function RegistrarRecords() {
   const subjects = useSubjects();
   const [students, setStudents] = useState<StudentRegistration[]>([]);
@@ -208,6 +279,17 @@ function RegistrarRecords() {
       setFinalizing(false);
     }
   };
+
+  const selectedStudentEnrollments = selectedStudent
+    ? enrollments.filter((enrollment) => enrollment.studentId === selectedStudent.id)
+    : [];
+  const academicRecordRows = selectedStudent
+    ? buildAcademicRecordRows(
+        selectedStudentEnrollments,
+        gradesMap[selectedStudent.id] || [],
+        offerings,
+      )
+    : [];
 
   return (
     <div className="space-y-6">
@@ -559,6 +641,9 @@ function RegistrarRecords() {
                         Title
                       </th>
                       <th className="px-4 py-2 text-left font-medium text-muted-foreground">
+                        Academic Period
+                      </th>
+                      <th className="px-4 py-2 text-left font-medium text-muted-foreground">
                         Grade
                       </th>
                       <th className="px-4 py-2 text-left font-medium text-muted-foreground">
@@ -567,32 +652,29 @@ function RegistrarRecords() {
                     </tr>
                   </thead>
                   <tbody>
-                    {gradesMap[selectedStudent.id]?.map((g: GradeEntry, idx: number) => {
-                      const offering = offerings.find((o) => o.id === g.subjectOfferingId);
-                      return (
-                        <tr key={g.id} className={idx > 0 ? "border-t" : ""}>
-                          <td className="px-4 py-2 font-mono text-xs text-foreground">
-                            {offering?.subjectCode || "—"}
-                          </td>
-                          <td className="px-4 py-2 text-foreground">
-                            {offering?.subjectTitle || "Unknown"}
-                          </td>
-                          <td className="px-4 py-2 font-medium text-foreground">{g.grade}</td>
-                          <td className="px-4 py-2">
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-xs font-medium ${g.status === "finalized" ? "bg-success/10 text-success" : g.status === "submitted" ? "bg-accent/10 text-accent" : "bg-warning/10 text-warning"}`}
-                            >
-                              {g.status}
-                            </span>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                    {(!gradesMap[selectedStudent.id] ||
-                      gradesMap[selectedStudent.id].length === 0) && (
+                    {academicRecordRows.map((row, idx) => (
+                      <tr key={row.id} className={idx > 0 ? "border-t" : ""}>
+                        <td className="px-4 py-2 font-mono text-xs text-foreground">
+                          {row.subjectCode}
+                        </td>
+                        <td className="px-4 py-2 text-foreground">{row.subjectTitle}</td>
+                        <td className="px-4 py-2 text-foreground">{row.academicPeriod}</td>
+                        <td className="px-4 py-2 font-medium text-foreground">
+                          {row.grade?.grade ?? "—"}
+                        </td>
+                        <td className="px-4 py-2">
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-xs font-medium ${row.status === "finalized" ? "bg-success/10 text-success" : row.status === "submitted" ? "bg-accent/10 text-accent" : "bg-warning/10 text-warning"}`}
+                          >
+                            {row.status}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                    {academicRecordRows.length === 0 && (
                       <tr>
-                        <td colSpan={4} className="px-4 py-6 text-center text-muted-foreground">
-                          No grades recorded yet
+                        <td colSpan={5} className="px-4 py-6 text-center text-muted-foreground">
+                          No enrollment or grade records yet
                         </td>
                       </tr>
                     )}

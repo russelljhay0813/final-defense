@@ -13,6 +13,7 @@
     "seed:faculty-history": "node demo-data/create-faculty-teaching-history-demo.mjs",
     "seed:joyce-history": "node demo-data/create-joyce-cruz-history-demo.mjs",
     "start:joyce-history-demo": "node start-joyce-history-demo.mjs",
+    "audit:student-academic-records": "node migration/reconcile-student-academic-records.mjs --database ../database/piat.db",
     "migrate:postgres": "node migration/import-sqlite-to-postgres.mjs",
     "verify:supabase-test": "node migration/prepare-supabase-test-project.mjs --verify",
     "schema:supabase-test": "node migration/prepare-supabase-test-project.mjs --apply-schema",
