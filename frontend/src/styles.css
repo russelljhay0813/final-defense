@@ -133,3 +133,68 @@
     font-family: var(--font-heading);
   }
 }
+
+@page {
+  size: A4 portrait;
+  margin: 12mm;
+}
+
+@media print {
+  html,
+  body {
+    background: #fff !important;
+    color: #111 !important;
+  }
+
+  body * {
+    visibility: hidden;
+  }
+
+  .cor-document,
+  .cor-document *,
+  .academic-history-document,
+  .academic-history-document * {
+    visibility: visible;
+  }
+
+  .cor-document,
+  .academic-history-document {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    max-width: none;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    background: #fff;
+  }
+
+  .cor-document table,
+  .academic-history-document table {
+    width: 100%;
+    font-size: 9pt;
+  }
+
+  .cor-document thead,
+  .academic-history-document thead {
+    display: table-header-group;
+  }
+
+  .cor-document tr,
+  .academic-history-document tr,
+  .academic-history-section {
+    break-inside: avoid;
+  }
+
+  .print\:hidden,
+  nav,
+  aside,
+  header,
+  button,
+  input,
+  select,
+  .sidebar,
+  [data-sidebar] {
+    display: none !important;
+  }
+}

@@ -32,7 +32,7 @@ export function getStudentEnrollmentPeriods(
 ): StudentEnrollmentPeriod[] {
   const periods = new Map<string, StudentEnrollmentPeriod>();
   for (const enrollment of enrollments) {
-    if (enrollment.status !== "enrolled" || !enrollment.academicYearId || !enrollment.semesterId) {
+    if (enrollment.status === "dropped" || !enrollment.academicYearId || !enrollment.semesterId) {
       continue;
     }
     const academicYear = enrollment.academicYearCode || enrollment.academicYear || "—";

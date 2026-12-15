@@ -130,6 +130,7 @@ async function main() {
   }
   await fs.mkdir(path.dirname(resolvedOutput), { recursive: true });
   const originalHashBefore = await hashFile(originalPath);
+  const originalInventory = await inspectCopy(originalPath);
   await fs.access(resolvedOutput).then(
     () => {
       throw new Error("OUTPUT_ALREADY_EXISTS");
@@ -146,8 +147,13 @@ async function main() {
     if (sourceHash !== originalHashBefore) {
       throw new Error("SOURCE_CHANGED_DURING_BACKUP");
     }
-    if (inventory.tables !== 29 || inventory.columns !== 259 || inventory.rows !== 15322) {
-      throw new Error("SOURCE_INVENTORY_UNEXPECTED");
+    if (
+      inventory.tables !== originalInventory.tables ||
+      inventory.columns !== originalInventory.columns ||
+      inventory.rows !== originalInventory.rows ||
+      inventory.integrity !== originalInventory.integrity
+    ) {
+      throw new Error("COPY_INVENTORY_MISMATCH");
     }
     process.stdout.write(
       `PASS — verified SQLite online backup: ${inventory.tables} tables, ${inventory.columns} columns, ${inventory.rows} rows, integrity ok.\n`,

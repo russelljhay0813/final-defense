@@ -134,6 +134,7 @@ CREATE TABLE public."students" (
   "nationality" TEXT,
   "religion" TEXT,
   "educationLevel" TEXT NOT NULL,
+  "yearLevel" TEXT,
   "previousSchool" TEXT,
   "lastGrade" TEXT,
   "contactNumber" TEXT,

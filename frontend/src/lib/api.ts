@@ -338,6 +338,7 @@ export interface StudentRegistration {
   parentRelationship?: string | null;
   program?: string;
   yearLevel?: string;
+  studentYearLevel?: string | null;
   semester?: string;
   academicYear?: string;
   section?: string;
@@ -718,6 +719,7 @@ export interface StudentEnrollment {
   status: "enrolled" | "dropped" | "completed";
   enrolledAt: number;
   // Denormalized fields for convenience (from offering)
+  subjectId?: string;
   subjectCode?: string;
   subjectTitle?: string;
   units?: number;
@@ -1136,6 +1138,10 @@ export interface CorData {
     room?: string | null;
     sectionName?: string | null;
     facultyName?: string | null;
+    grade?: number | null;
+    remarks?: string | null;
+    gradeStatus?: string | null;
+    gradePeriod?: string | null;
   }>;
   totalUnits: number;
 }

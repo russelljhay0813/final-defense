@@ -96,7 +96,7 @@ function RegistrarCor() {
       return;
     }
     setPeriodsLoading(true);
-    fetchEnrollments({ studentId, status: "enrolled" })
+    fetchEnrollments({ studentId })
       .then((result) => {
         if (requestId.current !== currentRequestId) return;
         setEnrollments(result);
@@ -238,7 +238,8 @@ function RegistrarCor() {
                   <th className="border p-2 text-left">Description</th>
                   <th className="border p-2 text-center">Units</th>
                   <th className="border p-2 text-left">Schedule</th>
-                  <th className="border p-2 text-left">Faculty / Section</th>
+                  <th className="border p-2 text-left">Instructor</th>
+                  <th className="border p-2 text-left">Section</th>
                 </tr>
               </thead>
               <tbody>
@@ -248,9 +249,8 @@ function RegistrarCor() {
                     <td className="border p-2">{subject.subjectTitle}</td>
                     <td className="border p-2 text-center">{subject.units}</td>
                     <td className="border p-2">{subject.schedule || "TBA"}</td>
-                    <td className="border p-2">
-                      {subject.facultyName || "TBA"} / {subject.sectionName || "-"}
-                    </td>
+                    <td className="border p-2">{subject.facultyName || "Not Assigned"}</td>
+                    <td className="border p-2">{subject.sectionName || "Not Assigned"}</td>
                   </tr>
                 ))}
               </tbody>

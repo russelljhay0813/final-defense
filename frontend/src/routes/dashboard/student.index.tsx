@@ -22,6 +22,7 @@ import { useAuth } from "@/lib/auth-context";
 import { useEffect, useState, useMemo, useCallback } from "react";
 import {
   fetchAnnouncements,
+  fetchAcademicMetadata,
   fetchAttendanceRecords,
   fetchEnrollments,
   fetchGrades,
@@ -30,6 +31,7 @@ import {
   fetchEligibleReenrollments,
   reenrollStudent,
   type Announcement,
+  type AcademicMetadata,
   type GradeEntry,
   type NotificationItem,
   type StudentEnrollment,
@@ -67,6 +69,42 @@ function buildGradeBreakdown(periodEntries: GradeEntry[], computedGrade: number 
   return { items, computedGrade };
 }
 
+function uniqueSubjectEntries<
+  T extends {
+    subjectId?: string;
+    subjectCode?: string;
+    subjectOfferingId: string;
+  },
+>(entries: T[]): T[] {
+  const subjects = new Map<string, T>();
+  entries.forEach((entry) => {
+    const key = entry.subjectId || entry.subjectCode || entry.subjectOfferingId;
+    if (!subjects.has(key)) subjects.set(key, entry);
+  });
+  return [...subjects.values()];
+}
+
+function compareAcademicPeriods(
+  leftYear: string | undefined,
+  leftSemester: string | undefined,
+  rightYear: string | undefined,
+  rightSemester: string | undefined,
+) {
+  const leftYearStart = Number(leftYear?.match(/\d{4}/)?.[0] ?? 0);
+  const rightYearStart = Number(rightYear?.match(/\d{4}/)?.[0] ?? 0);
+  if (!leftYearStart || !rightYearStart || leftYearStart !== rightYearStart) {
+    return leftYearStart - rightYearStart;
+  }
+  const semesterSequence = (value: string | undefined) => {
+    const semester = value?.toLowerCase() ?? "";
+    if (semester.includes("1st") || semester.includes("first")) return 1;
+    if (semester.includes("2nd") || semester.includes("second")) return 2;
+    if (semester.includes("summer")) return 3;
+    return 0;
+  };
+  return semesterSequence(leftSemester) - semesterSequence(rightSemester);
+}
+
 export const Route = createFileRoute("/dashboard/student/")({
   component: StudentDashboard,
 });
@@ -75,12 +113,16 @@ function StudentDashboard() {
   const { user } = useAuth();
   const navigate = useNavigate();
   const [studentProfile, setStudentProfile] = useState<StudentRegistration | null>(null);
+  const [academicContext, setAcademicContext] = useState<AcademicMetadata["currentContext"]>(null);
   const [enrollments, setEnrollments] = useState<StudentEnrollment[]>([]);
   const [offerings, setOfferings] = useState<SubjectOffering[]>([]);
   const [grades, setGrades] = useState<GradeEntry[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [attendanceRate, setAttendanceRate] = useState<number | null>(null);
+  const [attendanceStatus, setAttendanceStatus] = useState<"loading" | "ready" | "error">(
+    "loading",
+  );
   const [loading, setLoading] = useState(true);
   const [eligibleForReenrollment, setEligibleForReenrollment] = useState(false);
   const [isReenrolling, setIsReenrolling] = useState(false);
@@ -94,11 +136,13 @@ function StudentDashboard() {
     enrollments.forEach((entry) => {
       map[entry.subjectOfferingId] = {
         id: entry.subjectOfferingId,
-        subjectId: entry.subjectOfferingId,
+        subjectId: entry.subjectId || entry.subjectOfferingId,
         subjectCode: entry.subjectCode,
         subjectTitle: entry.subjectTitle,
         units: entry.units,
+        academicYearId: entry.academicYearId,
         academicYearCode: entry.academicYearCode ?? entry.academicYear,
+        semesterId: entry.semesterId,
         semesterName: entry.semesterName ?? entry.semester,
         yearLevel: entry.yearLevel,
         sectionName: entry.sectionName,
@@ -131,9 +175,31 @@ function StudentDashboard() {
     }));
   }, [enrollments, offeringMap]);
 
+  const currentAcademicYear = academicContext?.academicYear || "";
+  const currentSemester = academicContext?.semester || "";
+  const currentTermEnrollments = useMemo(() => {
+    if (!academicContext) return [];
+    return enrichedEnrollments.filter(
+      (entry) =>
+        entry.status === "enrolled" &&
+        entry.offering?.academicYearId === academicContext.academicYearId &&
+        entry.offering?.semesterId === academicContext.semesterId,
+    );
+  }, [enrichedEnrollments, academicContext]);
+  const currentPeriodEnrollments = useMemo(() => {
+    if (!academicContext) return [];
+    return enrichedEnrollments.filter(
+      (entry) =>
+        entry.status !== "dropped" &&
+        entry.offering?.academicYearId === academicContext.academicYearId &&
+        entry.offering?.semesterId === academicContext.semesterId,
+    );
+  }, [enrichedEnrollments, academicContext]);
+
   const refreshDashboard = useCallback(async () => {
     if (!user?.studentId) {
       setStudentProfile(null);
+      setAcademicContext(null);
       setEnrollments([]);
       setOfferings([]);
       setGrades([]);
@@ -148,14 +214,17 @@ function StudentDashboard() {
     try {
       setLoading(true);
       const profile = await fetchStudentById(user.studentId);
-      const [enrollmentData, gradeData, announcementData, notificationData] = await Promise.all([
-        fetchEnrollments({ studentId: user.studentId }),
-        fetchGrades({ studentId: user.studentId }),
-        fetchAnnouncements(),
-        fetchNotifications(user.id),
-      ]);
+      const [enrollmentData, gradeData, announcementData, notificationData, academicMetadata] =
+        await Promise.all([
+          fetchEnrollments({ studentId: user.studentId }),
+          fetchGrades({ studentId: user.studentId }),
+          fetchAnnouncements(),
+          fetchNotifications(user.id),
+          fetchAcademicMetadata(),
+        ]);
 
       setStudentProfile(profile);
+      setAcademicContext(academicMetadata.currentContext);
       const persistedEnrollments = enrollmentData.filter((entry) => entry.status !== "dropped");
       setEnrollments(persistedEnrollments);
       setOfferings([]);
@@ -175,6 +244,7 @@ function StudentDashboard() {
       }
     } catch {
       setStudentProfile(null);
+      setAcademicContext(null);
       setEnrollments([]);
       setOfferings([]);
       setGrades([]);
@@ -185,7 +255,7 @@ function StudentDashboard() {
       setLoading(false);
       setHasAttemptedProfileLoad(true);
     }
-  }, [user?.studentId]);
+  }, [user?.id, user?.studentId]);
 
   useEffect(() => {
     refreshDashboard();
@@ -211,68 +281,58 @@ function StudentDashboard() {
     }
   }, [loading, studentProfile?.status, navigate, user?.role]);
 
-  // Attendance rate: based on all offerings the student is enrolled in
-  useEffect(() => {
-    const loadAttendance = async () => {
-      if (!user?.studentId || enrollments.length === 0) {
-        setAttendanceRate(null);
-        return;
-      }
-      try {
-        const offeringIds = enrollments.map((e) => e.subjectOfferingId);
-        const records = await Promise.all(
-          offeringIds.map((id) =>
-            fetchAttendanceRecords({ offeringId: id, studentId: user.studentId }),
-          ),
-        );
-        const allRecords = records.flat();
-        const present = allRecords.filter(
-          (record) => record.status === "present" || record.status === "late",
-        ).length;
-        const total = allRecords.length;
-        setAttendanceRate(total > 0 ? Math.round((present / total) * 100) : null);
-      } catch {
-        setAttendanceRate(null);
-      }
-    };
-    void loadAttendance();
-  }, [user?.studentId, enrollments]);
+  const loadAttendance = useCallback(async () => {
+    const offeringIds = [
+      ...new Set(currentTermEnrollments.map((entry) => entry.subjectOfferingId)),
+    ];
+    if (!user?.studentId || offeringIds.length === 0) {
+      setAttendanceRate(null);
+      setAttendanceStatus("ready");
+      return;
+    }
+
+    setAttendanceStatus("loading");
+    try {
+      const records = await Promise.all(
+        offeringIds.map((id) =>
+          fetchAttendanceRecords({ offeringId: id, studentId: user.studentId }),
+        ),
+      );
+      const allRecords = records.flat();
+      const present = allRecords.filter(
+        (record) => record.status === "present" || record.status === "late",
+      ).length;
+      const total = allRecords.length;
+      setAttendanceRate(total > 0 ? Math.round((present / total) * 100) : null);
+    } catch {
+      setAttendanceRate(null);
+      setAttendanceStatus("error");
+      return;
+    }
+    setAttendanceStatus("ready");
+  }, [currentTermEnrollments, user?.studentId]);
 
   useEffect(() => {
-    const handleAttendanceChange = () => {
-      if (user?.studentId && enrollments.length > 0) {
-        const offeringIds = enrollments.map((e) => e.subjectOfferingId);
-        Promise.all(
-          offeringIds.map((id) =>
-            fetchAttendanceRecords({ offeringId: id, studentId: user.studentId }),
-          ),
-        )
-          .then((records) => {
-            const allRecords = records.flat();
-            const present = allRecords.filter(
-              (record) => record.status === "present" || record.status === "late",
-            ).length;
-            const total = allRecords.length;
-            setAttendanceRate(total > 0 ? Math.round((present / total) * 100) : null);
-          })
-          .catch(() => setAttendanceRate(null));
-      } else {
-        setAttendanceRate(null);
-      }
-    };
+    void loadAttendance();
+  }, [loadAttendance]);
+
+  useEffect(() => {
+    const handleAttendanceChange = () => void loadAttendance();
     window.addEventListener("bwest:attendance-changed", handleAttendanceChange);
     return () => window.removeEventListener("bwest:attendance-changed", handleAttendanceChange);
-  }, [user?.studentId, enrollments]);
+  }, [loadAttendance]);
 
-  const currentEnrollmentContext = enrichedEnrollments[0]?.offering;
-  const currentAcademicYear =
-    studentProfile?.academicYear || currentEnrollmentContext?.academicYearCode || "";
-  const currentSemester = studentProfile?.semester || currentEnrollmentContext?.semesterName || "";
+  const currentEnrollmentContext = currentTermEnrollments[0]?.offering;
+  const currentPeriodContext = currentPeriodEnrollments[0]?.offering;
+  const profileMatchesCurrentAcademicYear =
+    Boolean(currentAcademicYear) && studentProfile?.academicYear === currentAcademicYear;
+  const profileMatchesCurrentPeriod =
+    profileMatchesCurrentAcademicYear && studentProfile?.semester === currentSemester;
   const displayName = studentProfile
     ? `${studentProfile.firstName} ${studentProfile.lastName}`.trim()
     : (user?.name ?? "Student");
-  const displayAcademicYear = currentAcademicYear || user?.academicYear || "—";
-  const displaySemester = currentSemester || user?.semester || "—";
+  const displayAcademicYear = currentAcademicYear || "—";
+  const displaySemester = currentSemester || "—";
   const registrationStatus =
     studentProfile?.status === "approved"
       ? "Approved"
@@ -281,12 +341,22 @@ function StudentDashboard() {
         : studentProfile?.status === "submitted" || studentProfile?.status === "under_review"
           ? "Under Review"
           : "Registration Not Started";
-  const enrollmentStatus = enrollments.length > 0 ? "Enrolled" : "Not Enrolled";
+  const enrollmentStatus = currentTermEnrollments.length > 0 ? "Enrolled" : "Not Enrolled";
   const displayProgram =
-    studentProfile?.program || currentEnrollmentContext?.programName || user?.program || "—";
+    currentEnrollmentContext?.programName ||
+    currentPeriodContext?.programName ||
+    (profileMatchesCurrentAcademicYear ? studentProfile?.program : null) ||
+    "—";
   const displayYearLevel =
-    studentProfile?.yearLevel || currentEnrollmentContext?.yearLevel || user?.yearLevel || "—";
-  const displaySection = studentProfile?.section || currentEnrollmentContext?.sectionName || "—";
+    studentProfile?.studentYearLevel ||
+    currentEnrollmentContext?.yearLevel ||
+    currentPeriodContext?.yearLevel ||
+    (profileMatchesCurrentAcademicYear ? studentProfile?.yearLevel : null) ||
+    "—";
+  const displaySection =
+    currentEnrollmentContext?.sectionName ||
+    (profileMatchesCurrentPeriod ? studentProfile?.section : null) ||
+    "—";
   const displayAddress =
     [
       studentProfile?.address,
@@ -301,7 +371,7 @@ function StudentDashboard() {
 
   // Build subject summaries from offerings and grades
   const subjectSummaries = useMemo(() => {
-    return enrichedEnrollments
+    return currentTermEnrollments
       .map((enrollment) => {
         const offering = enrollment.offering;
         if (!offering) return null;
@@ -315,16 +385,21 @@ function StudentDashboard() {
         const computeGrade = (entries: GradeEntry[]) => {
           if (entries.length === 0) return null;
           const overallEntry = entries.find((entry) => entry.type === "overall");
-          if (overallEntry) return overallEntry.grade;
+          if (overallEntry?.grade !== null && overallEntry?.grade !== undefined) {
+            return Number.isFinite(Number(overallEntry.grade)) ? Number(overallEntry.grade) : null;
+          }
 
           const weights = { activity: 0.3, quiz: 0.3, exam: 0.4 } as const;
           let weightedTotal = 0;
           let includedWeight = 0;
           for (const [type, weight] of Object.entries(weights)) {
-            const categoryGrades = entries
-              .filter((entry) => entry.type === type)
+            const categoryEntries = entries.filter((entry) => entry.type === type);
+            const categoryGrades = categoryEntries
               .map((entry) => Number(entry.grade))
-              .filter(Number.isFinite);
+              .filter((grade, index) => {
+                const rawGrade = categoryEntries[index]?.grade;
+                return rawGrade !== null && rawGrade !== undefined && Number.isFinite(grade);
+              });
             if (categoryGrades.length === 0) continue;
             const average =
               categoryGrades.reduce((sum, grade) => sum + grade, 0) / categoryGrades.length;
@@ -335,7 +410,10 @@ function StudentDashboard() {
 
           const fallbackGrades = entries
             .map((entry) => Number(entry.grade))
-            .filter(Number.isFinite);
+            .filter((grade, index) => {
+              const rawGrade = entries[index]?.grade;
+              return rawGrade !== null && rawGrade !== undefined && Number.isFinite(grade);
+            });
           if (fallbackGrades.length === 0) return null;
           return Number(
             (fallbackGrades.reduce((sum, grade) => sum + grade, 0) / fallbackGrades.length).toFixed(
@@ -345,8 +423,15 @@ function StudentDashboard() {
         };
         const prelimGrade = computeGrade(prelimEntries);
         const midtermGrade = computeGrade(midtermEntries);
-        const finalGrade = computeGrade(finalEntries.length > 0 ? finalEntries : overallEntries);
-        const overallGrade = finalGrade ?? computeGrade(overallEntries) ?? null;
+        const finalizedEntries = offeringGrades.filter((grade) => grade.status === "finalized");
+        const finalizedFinalEntries = finalizedEntries.filter((grade) => grade.period === "final");
+        const finalizedOverallEntries = finalizedEntries.filter(
+          (grade) => grade.type === "overall",
+        );
+        const finalGrade = computeGrade(
+          finalizedFinalEntries.length > 0 ? finalizedFinalEntries : finalizedOverallEntries,
+        );
+        const overallGrade = finalGrade ?? null;
         const remark =
           overallGrade === null
             ? "Pending"
@@ -367,7 +452,7 @@ function StudentDashboard() {
         };
       })
       .filter((item): item is NonNullable<typeof item> => item !== null);
-  }, [enrichedEnrollments, grades]);
+  }, [currentTermEnrollments, grades]);
 
   useEffect(() => {
     if (!selectedOfferingId && subjectSummaries.length > 0) {
@@ -383,24 +468,29 @@ function StudentDashboard() {
     );
   }, [selectedOfferingId, subjectSummaries]);
 
-  const currentTermEnrollments = useMemo(() => {
-    return enrichedEnrollments.filter(
-      (entry) =>
-        (!currentAcademicYear || entry.offering?.academicYearCode === currentAcademicYear) &&
-        (!currentSemester || entry.offering?.semesterName === currentSemester),
-    );
-  }, [enrichedEnrollments, currentAcademicYear, currentSemester]);
-
-  const historicalEnrollments = useMemo(() => {
-    return enrichedEnrollments.filter(
-      (entry) =>
-        entry.status === "completed" &&
-        !(
-          entry.offering?.academicYearCode === currentAcademicYear &&
-          entry.offering?.semesterName === currentSemester
-        ),
-    );
-  }, [enrichedEnrollments, currentAcademicYear, currentSemester]);
+  const futureCompletedEnrollments = useMemo(
+    () =>
+      academicContext
+        ? enrichedEnrollments.filter(
+            (entry) =>
+              entry.status === "completed" &&
+              compareAcademicPeriods(
+                entry.offering?.academicYearCode ?? entry.academicYearCode ?? entry.academicYear,
+                entry.offering?.semesterName ?? entry.semesterName ?? entry.semester,
+                academicContext.academicYear,
+                academicContext.semester,
+              ) > 0,
+          )
+        : [],
+    [academicContext, enrichedEnrollments],
+  );
+  const historicalEnrollments = useMemo(
+    () =>
+      enrichedEnrollments.filter(
+        (entry) => entry.status === "completed" && !futureCompletedEnrollments.includes(entry),
+      ),
+    [enrichedEnrollments, futureCompletedEnrollments],
+  );
 
   const historyEntries = useMemo(() => {
     return historicalEnrollments
@@ -409,19 +499,19 @@ function StudentDashboard() {
         if (!offering) return null;
         const offeringGrades = grades.filter(
           (grade) =>
-            grade.studentId === user?.studentId &&
+            grade.studentId === studentProfile?.id &&
             grade.subjectOfferingId === entry.subjectOfferingId,
         );
-        const overallEntries = offeringGrades.filter((grade) => grade.type === "overall");
-        const finalEntries = offeringGrades.filter((grade) => grade.period === "final");
+        const finalizedEntries = offeringGrades.filter((grade) => grade.status === "finalized");
+        const finalEntry =
+          finalizedEntries.find((grade) => grade.period === "final") ??
+          finalizedEntries.find((grade) => grade.type === "overall");
         const computedFinalGrade =
-          finalEntries.length > 0
-            ? (finalEntries.find((grade) => grade.status === "finalized")?.grade ??
-              finalEntries[0].grade)
-            : overallEntries.length > 0
-              ? (overallEntries.find((grade) => grade.status === "finalized")?.grade ??
-                overallEntries[0].grade)
-              : null;
+          finalEntry?.grade !== null &&
+          finalEntry?.grade !== undefined &&
+          Number.isFinite(Number(finalEntry.grade))
+            ? Number(finalEntry.grade)
+            : null;
         return {
           ...entry,
           offering,
@@ -438,7 +528,7 @@ function StudentDashboard() {
         };
       })
       .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
-  }, [historicalEnrollments, grades, user?.studentId]);
+  }, [historicalEnrollments, grades, studentProfile?.id]);
 
   const historyByYear = useMemo(() => {
     const yearOrder = YEAR_LEVELS;
@@ -494,16 +584,17 @@ function StudentDashboard() {
       .filter((group) => group.semesters.length > 0);
   }, [historyEntries, currentAcademicYear]);
 
-  const totalUnitsEnrolled = currentTermEnrollments.reduce((sum, entry) => {
-    return sum + (entry.offering?.units || 0);
-  }, 0);
-  const totalUnitsEarned = historyEntries.reduce(
+  const currentSubjects = uniqueSubjectEntries(currentTermEnrollments);
+  const completedSubjects = uniqueSubjectEntries(historyEntries);
+  const totalUnitsEnrolled = currentSubjects.reduce(
     (sum, entry) => sum + (entry.offering?.units || 0),
     0,
   );
-  const completedSubjects = historyEntries.length;
-  const subjectCount = currentTermEnrollments.length;
-  const gradedSubjects = historyEntries.filter((entry) => entry.finalGrade !== null).length;
+  const totalUnitsEarned = completedSubjects.reduce(
+    (sum, entry) => sum + (entry.offering?.units || 0),
+    0,
+  );
+  const subjectCount = currentSubjects.length;
   const overallGwa =
     historyEntries.filter((entry) => entry.finalGrade !== null).length > 0
       ? (() => {
@@ -520,19 +611,8 @@ function StudentDashboard() {
           );
         })()
       : null;
-  const academicStatus =
-    currentTermEnrollments.length === 0 &&
-    historyEntries.length > 0 &&
-    studentProfile?.yearLevel === YEAR_LEVELS[3]
-      ? "Graduated"
-      : currentTermEnrollments.length > 0 && gradedSubjects < currentTermEnrollments.length
-        ? "Irregular"
-        : "Regular";
-  const showCompletionSection =
-    academicStatus === "Graduated" ||
-    (currentTermEnrollments.length === 0 &&
-      historyEntries.length > 0 &&
-      studentProfile?.yearLevel === YEAR_LEVELS[3]);
+  const academicStatus = studentProfile?.status === "graduated" ? "Graduated" : "Not assessed";
+  const showCompletionSection = academicStatus === "Graduated";
 
   const toggleYearLevel = (yearLevel: string) => {
     setExpandedYearLevels((current) =>
@@ -761,7 +841,7 @@ function StudentDashboard() {
         </div>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
         {[
           {
             title: "Current Program",
@@ -782,10 +862,16 @@ function StudentDashboard() {
             icon: Clock,
           },
           {
-            title: "Total Enrolled Subject Offerings",
+            title: "Total Enrolled Subjects",
             value: subjectCount,
             subtitle: `${totalUnitsEnrolled} total units`,
             icon: ClipboardList,
+          },
+          {
+            title: "Total Completed Subjects",
+            value: completedSubjects.length,
+            subtitle: "Distinct completed subjects",
+            icon: GraduationCap,
           },
         ].map((stat, index) => (
           <motion.div
@@ -798,6 +884,18 @@ function StudentDashboard() {
           </motion.div>
         ))}
       </div>
+
+      {futureCompletedEnrollments.length > 0 && (
+        <div
+          role="alert"
+          className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-foreground"
+        >
+          {futureCompletedEnrollments.length} enrollment record
+          {futureCompletedEnrollments.length === 1 ? " is" : "s are"} marked completed after the
+          configured academic period. These records are excluded from completed totals and grade
+          summaries pending registrar review.
+        </div>
+      )}
 
       <div className="rounded-xl border bg-card p-5 shadow-sm">
         <div className="mb-4 flex items-center gap-2">
@@ -824,7 +922,7 @@ function StudentDashboard() {
             <p className="mt-1 text-sm font-semibold text-foreground">{displaySection}</p>
           </div>
         </div>
-        <div className="mt-4 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+        <div className="mt-4 grid gap-4 md:grid-cols-2 xl:grid-cols-5">
           <div className="rounded-lg border bg-muted/30 p-4">
             <p className="text-xs text-muted-foreground">Total Units Earned</p>
             <p className="mt-1 text-sm font-semibold text-foreground">{totalUnitsEarned}</p>
@@ -836,6 +934,18 @@ function StudentDashboard() {
           <div className="rounded-lg border bg-muted/30 p-4">
             <p className="text-xs text-muted-foreground">Overall GWA</p>
             <p className="mt-1 text-sm font-semibold text-foreground">{overallGwa ?? "—"}</p>
+          </div>
+          <div className="rounded-lg border bg-muted/30 p-4">
+            <p className="text-xs text-muted-foreground">Attendance Rate</p>
+            <p className="mt-1 text-sm font-semibold text-foreground">
+              {attendanceStatus === "loading"
+                ? "Loading"
+                : attendanceStatus === "error"
+                  ? "Unavailable"
+                  : attendanceRate === null
+                    ? "No records"
+                    : `${attendanceRate}%`}
+            </p>
           </div>
           <div className="rounded-lg border bg-muted/30 p-4">
             <p className="text-xs text-muted-foreground">Academic Status</p>
@@ -861,7 +971,7 @@ function StudentDashboard() {
               const offering = entry.offering;
               const offeringGrades = grades.filter(
                 (grade) =>
-                  grade.studentId === user?.studentId &&
+                  grade.studentId === studentProfile?.id &&
                   grade.subjectOfferingId === entry.subjectOfferingId,
               );
               const finalizedGrade =
@@ -1153,13 +1263,13 @@ function StudentDashboard() {
           </div>
           {loading ? (
             <p className="text-sm text-muted-foreground">Loading your enrolled offerings...</p>
-          ) : enrichedEnrollments.length === 0 ? (
+          ) : currentTermEnrollments.length === 0 ? (
             <p className="rounded-lg border border-dashed bg-muted/40 p-4 text-sm text-muted-foreground">
               No subject offerings have been assigned to your enrollment yet.
             </p>
           ) : (
             <div className="space-y-3">
-              {enrichedEnrollments.map((enrollment) => {
+              {currentTermEnrollments.map((enrollment) => {
                 const offering = enrollment.offering;
                 if (!offering) return null;
                 return (
@@ -1207,7 +1317,7 @@ function StudentDashboard() {
               Class Schedule
             </h2>
           </div>
-          {enrichedEnrollments.length === 0 ? (
+          {currentTermEnrollments.length === 0 ? (
             <p className="rounded-lg border border-dashed bg-muted/40 p-4 text-sm text-muted-foreground">
               No class schedule is available yet.
             </p>
@@ -1223,7 +1333,7 @@ function StudentDashboard() {
                   </tr>
                 </thead>
                 <tbody>
-                  {enrichedEnrollments.map((enrollment) => {
+                  {currentTermEnrollments.map((enrollment) => {
                     const offering = enrollment.offering;
                     if (!offering) return null;
                     return (
@@ -1410,7 +1520,7 @@ function StudentDashboard() {
                         <td className="py-3 text-muted-foreground">
                           {grades.find(
                             (grade) =>
-                              grade.studentId === user?.studentId &&
+                              grade.studentId === studentProfile?.id &&
                               grade.subjectOfferingId === entry.subjectOfferingId,
                           )?.grade ?? "—"}
                         </td>

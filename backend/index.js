@@ -886,6 +886,25 @@ function withoutSyntheticGradeProvenance(row) {
   return publicRow;
 }
 
+function sanitizeVisiblePersonName(name) {
+  if (typeof name !== "string") return null;
+  const cleaned = name
+    .replace(/\bsynthetic\b[\s_-]*/gi, "")
+    .replace(/\b(mock|demo|generated)\b[\s_-]*\b(data|record|faculty)?\b[\s_-]*/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned || null;
+}
+
+function sanitizeVisibleSectionName(name) {
+  if (typeof name !== "string") return null;
+  const cleaned = name
+    .replace(/\s*\[[^\]\r\n]*(?:SYNTHETIC|MOCK|DEMO|GENERATED)[^\]\r\n]*\]\s*/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned || null;
+}
+
 function requireSelfOrRole(resourceParamName, ...allowedRoles) {
   const authenticate = requireRole("student", ...allowedRoles);
   return (req, res, next) => {
@@ -913,6 +932,25 @@ function sanitizeStudentRecord(student) {
   if (!student) return student;
   const { password, ...rest } = student;
   return rest;
+}
+
+function studentWithAcademicContext(student, context, application = {}) {
+  const storedYearLevel = student.yearLevel || null;
+  const programName = application.program || context?.program || student.program;
+  const studentYearLevel =
+    storedYearLevel &&
+    (!programName || isValidYearLevel(programName, storedYearLevel))
+      ? storedYearLevel
+      : null;
+  return {
+    ...sanitizeStudentRecord(student),
+    ...context,
+    ...application,
+    yearLevel: storedYearLevel
+      ? studentYearLevel
+      : application.yearLevel || context?.yearLevel || null,
+    studentYearLevel,
+  };
 }
 
 function sanitizeUserRecord(user) {
@@ -1371,7 +1409,7 @@ async function getCurrentAcademicContext() {
 
   const semester = await get(
     db,
-    `SELECT id, code, name
+    `SELECT id, code, name, sequence
      FROM semesters
      WHERE academicYearId = ? AND status = 'active'
        AND (code = ? OR name = ? OR code LIKE ?)
@@ -2242,7 +2280,7 @@ app.get("/api/students", requireRole("admin", "registrar"), async (req, res) => 
       const student = refreshed || row;
       const context = await getStudentCurrentContext(student.id);
       const application = await getStudentRegistrationApplication(student.id);
-      return { ...sanitizeStudentRecord(student), ...context, ...application };
+      return studentWithAcademicContext(student, context, application);
     }),
   );
   const result = paginateResults(reconciledRows, req.query.page, req.query.limit);
@@ -2494,7 +2532,7 @@ app.put("/api/students/me/profile", requireRole("student"), async (req, res) => 
 
   const updatedStudent = await get(db, "SELECT * FROM students WHERE id = ?", [student.id]);
   const academicContext = await getStudentCurrentContext(student.id);
-  res.json({ ...sanitizeStudentRecord(updatedStudent), ...academicContext });
+  res.json(studentWithAcademicContext(updatedStudent, academicContext));
 });
 
 app.get(
@@ -2506,7 +2544,7 @@ app.get(
     const reconciled = await reconcileStudentRegistrationState(req.params.studentId);
     const context = await getStudentCurrentContext((reconciled || row).id);
     const application = await getStudentRegistrationApplication((reconciled || row).id);
-    res.json({ ...sanitizeStudentRecord(reconciled || row), ...context, ...application });
+    res.json(studentWithAcademicContext(reconciled || row, context, application));
   },
 );
 
@@ -3309,7 +3347,7 @@ app.get(
        s.studentId AS studentIdHuman,
        s.firstName AS studentFirstName,
        s.lastName AS studentLastName,
-       sub.code AS subjectCode, sub.title AS subjectTitle,
+       sub.id AS subjectId, sub.code AS subjectCode, sub.title AS subjectTitle,
        a.code AS academicYear,
        a.id AS academicYearId,
        sem.name AS semester,
@@ -3353,6 +3391,15 @@ app.get(
       ? String(req.query.academicYearId)
       : null;
     const requestedSemesterId = req.query.semesterId ? String(req.query.semesterId) : null;
+    if (Boolean(requestedAcademicYearId) !== Boolean(requestedSemesterId)) {
+      return res.status(400).json({
+        error: "academicYearId and semesterId must be supplied together",
+      });
+    }
+
+    const eligibleStatusCondition =
+      "(e.status = 'enrolled' OR e.status = 'completed')";
+    const eligibleStatusParams = [];
     let context = await getStudentCurrentContext(student.id);
 
     if (requestedAcademicYearId || requestedSemesterId) {
@@ -3364,15 +3411,17 @@ app.get(
          FROM enrollments e
          JOIN subjectOfferings o ON o.id = e.subjectOfferingId
          JOIN academicYears a ON a.id = o.academicYearId
-         JOIN semesters sem ON sem.id = o.semesterId
+         JOIN semesters sem ON sem.id = o.semesterId AND sem.academicYearId = o.academicYearId
          JOIN sections sec ON sec.id = o.sectionId
+           AND sec.academicYearId = o.academicYearId AND sec.semesterId = o.semesterId
          JOIN programs p ON p.id = sec.programId
-         WHERE e.studentId = ? AND e.status = 'enrolled'
+         WHERE e.studentId = ? AND ${eligibleStatusCondition}
            AND (? IS NULL OR a.id = ?) AND (? IS NULL OR sem.id = ?)
          ORDER BY a.code DESC, sem.sequence DESC, e.enrolledAt DESC
          LIMIT 1`,
         [
           student.id,
+          ...eligibleStatusParams,
           requestedAcademicYearId,
           requestedAcademicYearId,
           requestedSemesterId,
@@ -3382,28 +3431,71 @@ app.get(
     }
 
     if (!context) {
-      return res.status(404).json({ error: "No active enrollment record found for this student" });
+      return res
+        .status(404)
+        .json({ error: "No eligible enrollment record found for this student and period" });
     }
 
     const subjects = await all(
       db,
       `SELECT e.id AS enrollmentId,
-              sub.code AS subjectCode, sub.title AS subjectTitle, sub.units,
+              sub.id AS subjectId, sub.code AS subjectCode, sub.title AS subjectTitle, sub.units,
               o.schedule, o.room,
               sec.name AS sectionName,
-              u.firstName || ' ' || u.lastName AS facultyName
+              u.firstName || ' ' || u.lastName AS facultyName,
+              g.grade, g.remarks, g.status AS gradeStatus, g.period AS gradePeriod
        FROM enrollments e
        JOIN subjectOfferings o ON o.id = e.subjectOfferingId
        JOIN subjects sub ON sub.id = o.subjectId
+       JOIN academicYears a ON a.id = o.academicYearId
+       JOIN semesters sem ON sem.id = o.semesterId AND sem.academicYearId = o.academicYearId
        JOIN sections sec ON sec.id = o.sectionId
+         AND sec.academicYearId = o.academicYearId AND sec.semesterId = o.semesterId
        LEFT JOIN faculty f ON f.id = o.facultyId
        LEFT JOIN users u ON u.id = f.userId
-       WHERE e.studentId = ? AND e.status = 'enrolled'
-         AND o.academicYearId = ? AND o.semesterId = ?
+       LEFT JOIN (
+         SELECT studentId, subjectOfferingId, grade, remarks, status, period,
+                ROW_NUMBER() OVER (
+                  PARTITION BY studentId, subjectOfferingId
+                  ORDER BY CASE status WHEN 'finalized' THEN 0 ELSE 1 END,
+                           CASE period WHEN 'final' THEN 0 WHEN 'overall' THEN 1 ELSE 2 END,
+                           submittedAt DESC
+                ) AS rn
+         FROM grades
+         WHERE period = 'final' OR type = 'overall'
+       ) g ON g.studentId = e.studentId AND g.subjectOfferingId = e.subjectOfferingId AND g.rn = 1
+       WHERE e.studentId = ? AND ${eligibleStatusCondition}
+         AND o.academicYearId = ? AND o.semesterId = ? AND o.sectionId = ?
        ORDER BY sub.code, e.id`,
-      [student.id, context.academicYearId, context.semesterId],
+      [
+        student.id,
+        ...eligibleStatusParams,
+        context.academicYearId,
+        context.semesterId,
+        context.sectionId,
+      ],
     );
-    const totalUnits = subjects.reduce((sum, subject) => sum + Number(subject.units || 0), 0);
+    const publicSubjects = subjects.map((subject) => {
+      const publicGrade = subject.grade === null || subject.grade === undefined
+        ? null
+        : withoutSyntheticGradeProvenance({
+            grade: subject.grade,
+            remarks: subject.remarks,
+            status: subject.gradeStatus,
+            period: subject.gradePeriod,
+            syntheticMarker: null,
+          });
+      return {
+        ...subject,
+        facultyName: sanitizeVisiblePersonName(subject.facultyName),
+        sectionName: sanitizeVisibleSectionName(subject.sectionName),
+        grade: publicGrade?.grade ?? null,
+        remarks: publicGrade?.remarks ?? null,
+        gradeStatus: publicGrade?.status ?? null,
+        gradePeriod: publicGrade?.period ?? null,
+      };
+    });
+    const totalUnits = publicSubjects.reduce((sum, subject) => sum + Number(subject.units || 0), 0);
     res.json({
       student: {
         studentId: student.studentId,
@@ -3414,8 +3506,11 @@ app.get(
         middleName: student.middleName,
         lastName: student.lastName,
       },
-      academicContext: context,
-      subjects,
+      academicContext: {
+        ...context,
+        yearLevel: context.yearLevel,
+      },
+      subjects: publicSubjects,
       totalUnits,
     });
   },

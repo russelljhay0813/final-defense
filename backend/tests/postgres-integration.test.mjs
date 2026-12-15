@@ -230,7 +230,7 @@ test("final PostgreSQL DDL creates the audited schema and corrected index", asyn
   );
   assert.deepEqual(counts, {
     tables: 32,
-    columns: 295,
+    columns: 296,
     foreign_keys: 52,
     checks: 29,
     named_indexes: 33,

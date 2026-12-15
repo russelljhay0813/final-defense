@@ -1,8 +1,16 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { Printer } from "lucide-react";
+import { ChevronLeft, ChevronRight, Printer } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
-import { fetchCor, fetchEnrollments, type CorData, type StudentEnrollment } from "@/lib/api";
+import {
+  fetchAcademicMetadata,
+  fetchCor,
+  fetchEnrollments,
+  fetchGrades,
+  type CorData,
+  type GradeEntry,
+  type StudentEnrollment,
+} from "@/lib/api";
 import { StudentBreadcrumb } from "@/components/StudentBreadcrumb";
 import { Button } from "@/components/ui/button";
 import { getStudentEnrollmentPeriods } from "@/lib/student-enrollment-terms";
@@ -11,10 +19,25 @@ export const Route = createFileRoute("/dashboard/student/cor")({
   component: StudentCor,
 });
 
+function displayGradeRemark(remarks: string | undefined, grade: number | undefined): string {
+  const cleanRemarks =
+    typeof remarks === "string"
+      ? remarks
+          .replace(/\bcompleted\s+(?:mock|synthetic|demo|generated)\s+record\b/gi, "")
+          .replace(/\[[^\]\r\n]*(?:synthetic|mock|demo|generated)[^\]\r\n]*\]/gi, "")
+          .trim()
+      : "";
+  if (cleanRemarks) return cleanRemarks;
+  if (grade === undefined) return "No Grade Recorded";
+  return grade >= 75 ? "Passed" : "Failed";
+}
+
 function StudentCor() {
   const { user } = useAuth();
   const [data, setData] = useState<CorData | null>(null);
   const [enrollments, setEnrollments] = useState<StudentEnrollment[]>([]);
+  const [grades, setGrades] = useState<GradeEntry[]>([]);
+  const [printMode, setPrintMode] = useState<"period" | "history">("period");
   const [selectedAcademicYearId, setSelectedAcademicYearId] = useState("");
   const [selectedSemesterId, setSelectedSemesterId] = useState("");
   const [loading, setLoading] = useState(true);
@@ -46,16 +69,38 @@ function StudentCor() {
       };
     }
     setLoading(true);
-    fetchEnrollments({ studentId: user.studentId, status: "enrolled" })
-      .then((result) => {
+    Promise.all([
+      fetchEnrollments({ studentId: user.studentId }),
+      fetchGrades({ studentId: user.studentId }),
+      fetchAcademicMetadata(),
+    ])
+      .then(([result, gradeResult, metadata]) => {
         if (!active) return;
-        setEnrollments(result);
-        const [latestPeriod] = getStudentEnrollmentPeriods(result);
-        if (latestPeriod) {
-          setSelectedAcademicYearId(latestPeriod.academicYearId);
-          setSelectedSemesterId(latestPeriod.semesterId);
+        const validEnrollments = result.filter((enrollment) => {
+          const academicYear = metadata.years.find((year) => year.id === enrollment.academicYearId);
+          const semester = metadata.semesters.find((entry) => entry.id === enrollment.semesterId);
+          return (
+            enrollment.status !== "dropped" &&
+            Boolean(academicYear) &&
+            semester?.academicYearId === enrollment.academicYearId
+          );
+        });
+        setEnrollments(validEnrollments);
+        setGrades(gradeResult);
+        const availablePeriods = getStudentEnrollmentPeriods(validEnrollments);
+        const currentPeriod = metadata.currentContext
+          ? availablePeriods.find(
+              (period) =>
+                period.academicYearId === metadata.currentContext?.academicYearId &&
+                period.semesterId === metadata.currentContext?.semesterId,
+            )
+          : null;
+        const selectedPeriod = currentPeriod ?? availablePeriods[0];
+        if (selectedPeriod) {
+          setSelectedAcademicYearId(selectedPeriod.academicYearId);
+          setSelectedSemesterId(selectedPeriod.semesterId);
         } else {
-          setError("No active enrollment period is available for your COR.");
+          setError("No enrollment history is available to generate a Certificate of Registration.");
           setLoading(false);
         }
       })
@@ -99,18 +144,42 @@ function StudentCor() {
     setSelectedSemesterId(firstPeriod?.semesterId || "");
   };
 
+  const year = (value: string) => Number(value.match(/\d{4}/)?.[0] ?? 0);
+  const semesterSequence = (value: string) => {
+    const normalized = value.toLowerCase();
+    if (normalized.includes("first") || normalized.includes("1st")) return 1;
+    if (normalized.includes("second") || normalized.includes("2nd")) return 2;
+    if (normalized.includes("summer")) return 3;
+    return 4;
+  };
+  const chronologicalPeriods = [...periods].sort(
+    (left, right) =>
+      year(left.academicYear) - year(right.academicYear) ||
+      semesterSequence(left.semester) - semesterSequence(right.semester),
+  );
+  const selectedPeriodIndex = chronologicalPeriods.findIndex(
+    (period) =>
+      period.academicYearId === selectedAcademicYearId && period.semesterId === selectedSemesterId,
+  );
+  const navigatePeriod = (offset: number) => {
+    const target = chronologicalPeriods[selectedPeriodIndex + offset];
+    if (!target) return;
+    setSelectedAcademicYearId(target.academicYearId);
+    setSelectedSemesterId(target.semesterId);
+  };
+
   return (
     <div className="space-y-4">
       <StudentBreadcrumb current="Certificate of Registration" />
       <div className="flex items-center justify-between">
         <div>
           <h1 className="font-heading text-xl font-bold">Certificate of Registration</h1>
-          <p className="text-sm text-muted-foreground">Official view of your current enrollment</p>
+          <p className="text-sm text-muted-foreground">Official view of your enrolled subjects</p>
         </div>
         {data && (
           <Button className="print:hidden" onClick={() => window.print()}>
             <Printer className="mr-2 h-4 w-4" />
-            Print COR
+            Print {printMode === "history" ? "Academic History" : "Selected COR"}
           </Button>
         )}
       </div>
@@ -148,6 +217,57 @@ function StudentCor() {
           </select>
         </label>
       </div>
+      {data && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card p-3 print:hidden">
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => navigatePeriod(-1)}
+              disabled={selectedPeriodIndex <= 0}
+            >
+              <ChevronLeft className="mr-1 h-4 w-4" />
+              Previous
+            </Button>
+            <span className="text-xs text-muted-foreground">
+              {selectedPeriodIndex >= 0 ? selectedPeriodIndex + 1 : 0} of{" "}
+              {chronologicalPeriods.length}
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => navigatePeriod(1)}
+              disabled={
+                selectedPeriodIndex < 0 || selectedPeriodIndex >= chronologicalPeriods.length - 1
+              }
+            >
+              Next
+              <ChevronRight className="ml-1 h-4 w-4" />
+            </Button>
+          </div>
+          <div className="flex items-center gap-2 text-sm">
+            <span className="font-medium">Print:</span>
+            <label className="flex items-center gap-1">
+              <input
+                type="radio"
+                name="print-mode"
+                checked={printMode === "period"}
+                onChange={() => setPrintMode("period")}
+              />
+              Selected period
+            </label>
+            <label className="flex items-center gap-1">
+              <input
+                type="radio"
+                name="print-mode"
+                checked={printMode === "history"}
+                onChange={() => setPrintMode("history")}
+              />
+              Academic history
+            </label>
+          </div>
+        </div>
+      )}
       {loading ? (
         <p className="rounded-lg border p-8 text-center text-sm text-muted-foreground">
           Loading COR...
@@ -157,59 +277,130 @@ function StudentCor() {
           {error}
         </p>
       ) : data ? (
-        <div className="cor-document mx-auto max-w-4xl rounded-lg border bg-white p-8 text-slate-900 print:border-0 print:p-4">
-          <div className="mb-6 border-b-2 border-primary pb-4 text-center">
-            <h2 className="text-lg font-bold text-primary">PIAT</h2>
-            <p className="text-sm font-semibold">Certificate of Registration</p>
-          </div>
-          <div className="mb-5 grid gap-3 text-sm sm:grid-cols-2">
-            <p>
-              <strong>Student:</strong> {data.student.name}
-            </p>
-            <p>
-              <strong>Student ID:</strong> {data.student.studentId}
-            </p>
-            <p>
-              <strong>Program:</strong> {data.academicContext.program}
-            </p>
-            <p>
-              <strong>Year Level:</strong> {data.academicContext.yearLevel}
-            </p>
-            <p>
-              <strong>Academic Year:</strong> {data.academicContext.academicYear}
-            </p>
-            <p>
-              <strong>Semester:</strong> {data.academicContext.semester}
-            </p>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[700px] border-collapse text-xs">
-              <thead className="bg-primary text-white">
-                <tr>
-                  <th className="border px-3 py-2 text-left">Code</th>
-                  <th className="border px-3 py-2 text-left">Description</th>
-                  <th className="border px-3 py-2 text-center">Units</th>
-                  <th className="border px-3 py-2 text-left">Schedule</th>
-                  <th className="border px-3 py-2 text-left">Instructor / Section</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.subjects.map((subject) => (
-                  <tr key={subject.enrollmentId}>
-                    <td className="border px-3 py-2">{subject.subjectCode}</td>
-                    <td className="border px-3 py-2">{subject.subjectTitle}</td>
-                    <td className="border px-3 py-2 text-center">{subject.units}</td>
-                    <td className="border px-3 py-2">{subject.schedule || "TBA"}</td>
-                    <td className="border px-3 py-2">
-                      {subject.facultyName || "TBA"} / {subject.sectionName || "-"}
-                    </td>
+        <>
+          <div
+            className={`cor-document mx-auto max-w-4xl rounded-lg border bg-white p-8 text-slate-900 print:border-0 print:p-4 ${printMode === "history" ? "print:hidden" : ""}`}
+          >
+            <div className="mb-6 border-b-2 border-primary pb-4 text-center">
+              <h2 className="text-lg font-bold text-primary">PIAT</h2>
+              <p className="text-sm font-semibold">Certificate of Registration</p>
+            </div>
+            <div className="mb-5 grid gap-3 text-sm sm:grid-cols-2">
+              <p>
+                <strong>Student:</strong> {data.student.name}
+              </p>
+              <p>
+                <strong>Student ID:</strong> {data.student.studentId}
+              </p>
+              <p>
+                <strong>Program:</strong> {data.academicContext.program}
+              </p>
+              <p>
+                <strong>Year Level:</strong> {data.academicContext.yearLevel}
+              </p>
+              <p>
+                <strong>Academic Year:</strong> {data.academicContext.academicYear}
+              </p>
+              <p>
+                <strong>Semester:</strong> {data.academicContext.semester}
+              </p>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[700px] border-collapse text-xs">
+                <thead className="bg-primary text-white">
+                  <tr>
+                    <th className="border px-3 py-2 text-left">Code</th>
+                    <th className="border px-3 py-2 text-left">Description</th>
+                    <th className="border px-3 py-2 text-center">Units</th>
+                    <th className="border px-3 py-2 text-left">Schedule</th>
+                    <th className="border px-3 py-2 text-left">Instructor</th>
+                    <th className="border px-3 py-2 text-left">Section</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {data.subjects.map((subject) => (
+                    <tr key={subject.enrollmentId}>
+                      <td className="border px-3 py-2">{subject.subjectCode}</td>
+                      <td className="border px-3 py-2">{subject.subjectTitle}</td>
+                      <td className="border px-3 py-2 text-center">{subject.units}</td>
+                      <td className="border px-3 py-2">{subject.schedule || "TBA"}</td>
+                      <td className="border px-3 py-2">{subject.facultyName || "Not Assigned"}</td>
+                      <td className="border px-3 py-2">{subject.sectionName || "Not Assigned"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="mt-3 text-right text-sm font-bold">Total Units: {data.totalUnits}</p>
           </div>
-          <p className="mt-3 text-right text-sm font-bold">Total Units: {data.totalUnits}</p>
-        </div>
+          <div
+            className={`academic-history-document mx-auto max-w-5xl rounded-lg border bg-white p-8 text-slate-900 ${printMode === "period" ? "hidden print:hidden" : ""}`}
+          >
+            <div className="mb-6 border-b-2 border-primary pb-4 text-center">
+              <h2 className="text-lg font-bold text-primary">PIAT</h2>
+              <p className="text-sm font-semibold">Academic History</p>
+              <p className="mt-1 text-xs">
+                {data.student.name} - {data.student.studentId}
+              </p>
+            </div>
+            {chronologicalPeriods.map((period) => {
+              const periodEnrollments = enrollments.filter(
+                (enrollment) =>
+                  enrollment.academicYearId === period.academicYearId &&
+                  enrollment.semesterId === period.semesterId &&
+                  enrollment.status !== "dropped",
+              );
+              return (
+                <section key={period.key} className="academic-history-section mb-6">
+                  <h3 className="mb-2 text-sm font-bold">
+                    {period.academicYear} - {period.semester}
+                  </h3>
+                  <table className="w-full border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-primary text-white">
+                        <th className="border px-2 py-2 text-left">Code</th>
+                        <th className="border px-2 py-2 text-left">Description</th>
+                        <th className="border px-2 py-2 text-center">Units</th>
+                        <th className="border px-2 py-2 text-center">Final Grade</th>
+                        <th className="border px-2 py-2 text-left">Remarks</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {periodEnrollments.map((enrollment) => {
+                        const grade = grades.find(
+                          (entry) =>
+                            entry.subjectOfferingId === enrollment.subjectOfferingId &&
+                            entry.status !== "draft" &&
+                            (entry.period === "final" || entry.type === "overall"),
+                        );
+                        const remark =
+                          enrollment.status === "completed" || grade
+                            ? displayGradeRemark(grade?.remarks, grade?.grade)
+                            : "Pending";
+                        return (
+                          <tr key={enrollment.id}>
+                            <td className="border px-2 py-2">{enrollment.subjectCode || "-"}</td>
+                            <td className="border px-2 py-2">{enrollment.subjectTitle || "-"}</td>
+                            <td className="border px-2 py-2 text-center">
+                              {enrollment.units ?? 0}
+                            </td>
+                            <td className="border px-2 py-2 text-center">
+                              {grade?.grade !== undefined ? grade.grade.toFixed(2) : "-"}
+                            </td>
+                            <td className="border px-2 py-2">{remark}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </section>
+              );
+            })}
+            <p className="mt-4 border-t pt-3 text-xs text-slate-600">
+              Historical record - not a current Certificate of Registration.
+            </p>
+          </div>
+        </>
       ) : null}
     </div>
   );

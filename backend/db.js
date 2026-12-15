@@ -306,6 +306,14 @@ async function ensureStudentRequestSchema(db) {
   );
 }
 
+async function ensureStudentYearLevelSchema(db) {
+  if (db instanceof PostgresDatabase) {
+    await run(db, 'ALTER TABLE students ADD COLUMN IF NOT EXISTS "yearLevel" TEXT');
+    return;
+  }
+  await addColumnIfMissing(db, "students", "yearLevel", "TEXT");
+}
+
 async function ensureGradeComponentSchema(db) {
   const indexes = await all(db, "PRAGMA index_list(grades)");
   let hasLegacyUniqueIndex = false;
@@ -705,6 +713,7 @@ async function ensureFacultyEvaluationSchema(db) {
 // ---------------------------------------------------------------------
 export async function initDb(db) {
   if (db instanceof PostgresDatabase) {
+    await ensureStudentYearLevelSchema(db);
     await ensureStudentRequestSchema(db);
     await assertPostgresSchema(db);
     return;
@@ -828,6 +837,7 @@ export async function initDb(db) {
       nationality TEXT,
       religion TEXT,
       educationLevel TEXT NOT NULL,
+      yearLevel TEXT,
       previousSchool TEXT,
       lastGrade TEXT,
       contactNumber TEXT,
@@ -868,6 +878,7 @@ export async function initDb(db) {
   if (!studentColumns.some((column) => column.name === "region")) {
     await run(db, "ALTER TABLE students ADD COLUMN region TEXT");
   }
+  await ensureStudentYearLevelSchema(db);
   await run(
     db,
     `CREATE TABLE IF NOT EXISTS studentRegistrationApplications (
