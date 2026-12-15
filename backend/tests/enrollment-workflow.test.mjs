@@ -174,6 +174,9 @@ before(async () => {
       AND targetSemester.sequence = 2
      WHERE currentOffering.status = 'active' AND section.status = 'active'
        AND currentSemester.sequence = 1
+       AND academicYear.status = 'active'
+       AND currentSemester.status = 'active'
+       AND targetSemester.status = 'active'
      ORDER BY academicYear.code DESC, program.name, section.yearLevel`,
   );
 

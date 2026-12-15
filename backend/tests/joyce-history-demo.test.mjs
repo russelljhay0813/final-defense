@@ -204,7 +204,7 @@ before(async () => {
   const secondSeed = await seed();
   assert.deepEqual(secondSeed.years, firstSeed.years);
   assert.equal(secondSeed.preservedOriginalOfferings, 8);
-  assert.equal(secondSeed.newSyntheticOfferings, 14);
+  assert.equal(secondSeed.newSyntheticOfferings, 6);
   assert.equal(await hashFile(sourcePath), sourceHashBefore);
 
   const port = await freePort();
@@ -281,7 +281,7 @@ test("isolated Joyce fixture preserves her account and eight original offerings"
 
 test("Joyce retrieves assignments, rosters, grades, and attendance in all requested periods", async () => {
   const token = tokenFor(joyce.authUserId);
-  for (const year of ["2024-2025", "2025-2026", "2026-2027", "2027-2028"]) {
+  for (const year of ["2025-2026", "2026-2027"]) {
     for (const semester of ["First Semester", "Second Semester"]) {
       const offeringsResponse = await request(
         `/api/faculty/offerings?academicYear=${encodeURIComponent(year)}&semester=${encodeURIComponent(semester)}`,
@@ -363,7 +363,7 @@ test("Joyce cannot retrieve another faculty member's offering, roster, or gradeb
 test("PDF, DOCX, and XLSX can be generated from the authorized historical gradebook", async () => {
   const token = tokenFor(joyce.authUserId);
   const offerings = await request(
-    "/api/faculty/offerings?academicYear=2024-2025&semester=First%20Semester",
+    "/api/faculty/offerings?academicYear=2025-2026&semester=First%20Semester",
     token,
   );
   const gradebook = await request(`/api/gradebook/${offerings.body[0].id}/export`, token);

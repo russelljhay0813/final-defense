@@ -906,7 +906,7 @@ test("year-level analytics separate enrolled and approved students and match SQL
        LEFT JOIN subjectOfferings o ON o.academicYearId = ay.id AND o.status = 'active'
        LEFT JOIN enrollments e ON e.subjectOfferingId = o.id
          AND e.status IN ('enrolled', 'completed')
-         WHERE ay.code IN ('2024-2025', '2025-2026', '2026-2027')
+         WHERE ay.status = 'active'
        GROUP BY ay.id, ay.code
        ORDER BY ay.code`,
     );
@@ -1100,6 +1100,7 @@ test("year-level analytics separate enrolled and approved students and match SQL
            LEFT JOIN enrollments e ON e.subjectOfferingId = o.id
              AND e.status IN ('enrolled', 'completed')
              AND sec.id IS NOT NULL
+           WHERE ay.status = 'active'
            GROUP BY ay.id, ay.code
            ORDER BY ay.code`,
           [scopedSection.programId, scopedSection.yearLevel],
@@ -1118,13 +1119,13 @@ test("year-level analytics separate enrolled and approved students and match SQL
   assert.equal(
     filteredAnalytics.data.enrollment.byYearLevel.find(
       ({ label }) => label === scopedSection.yearLevel,
-    )?.count,
+    )?.count ?? 0,
     sqlScopedEnrollmentTotals.distinctStudents,
   );
   assert.equal(
     filteredAnalytics.data.enrollment.bySection.find(
       ({ label }) => label === scopedSection.sectionName,
-    )?.count,
+    )?.count ?? 0,
     sqlScopedEnrollmentTotals.distinctStudents,
   );
   const gradeAnalytics = await request(

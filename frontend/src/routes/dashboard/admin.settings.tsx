@@ -1,9 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { Settings, Bell, Globe, Database, Mail, Save } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import {
-  fetchAcademicStructure,
-  type AcademicStructure,
+  fetchAcademicMetadata,
+  type AcademicMetadata,
   fetchSettings,
   saveSettings,
 } from "@/lib/api";
@@ -14,11 +14,7 @@ export const Route = createFileRoute("/dashboard/admin/settings")({
 });
 
 function AdminSettings() {
-  const [academicStructure, setAcademicStructure] = useState<AcademicStructure>({
-    academicYears: [],
-    yearLevels: [],
-    semesters: [],
-  });
+  const [academicMetadata, setAcademicMetadata] = useState<AcademicMetadata | null>(null);
   const [settings, setSettings] = useState({
     schoolName: "Philtech Institute Of Arts And Technology",
     academicYear: "",
@@ -30,31 +26,42 @@ function AdminSettings() {
   });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-
-  const defaultAcademicYear = useMemo(
-    () => `${new Date().getFullYear()}-${new Date().getFullYear() + 1}`,
-    [],
+  const selectedAcademicYear = academicMetadata?.years.find(
+    (year) => year.code === settings.academicYear,
   );
+  const selectedSemesters =
+    academicMetadata?.semesters.filter(
+      (semester) => semester.academicYearId === selectedAcademicYear?.id,
+    ) ?? [];
 
   useEffect(() => {
-    Promise.all([fetchAcademicStructure(), fetchSettings()])
-      .then(([structure, remoteSettings]) => {
-        setAcademicStructure(structure);
+    Promise.all([fetchAcademicMetadata(), fetchSettings()])
+      .then(([metadata, remoteSettings]) => {
+        setAcademicMetadata(metadata);
+        const latestYear = metadata.years[metadata.years.length - 1];
+        const configuredYear = metadata.years.find(
+          (year) => year.code === remoteSettings.academicYear,
+        );
+        const academicYear = configuredYear?.code ?? latestYear?.code ?? "";
+        const year = metadata.years.find((entry) => entry.code === academicYear);
+        const yearSemesters = metadata.semesters.filter(
+          (semester) => semester.academicYearId === year?.id,
+        );
+        const selectedSemester =
+          yearSemesters.find((semester) => semester.name === remoteSettings.semester) ??
+          yearSemesters[0];
         setSettings((prev) => ({
           ...prev,
           ...remoteSettings,
-          academicYear:
-            (remoteSettings.academicYear as string) ||
-            structure.academicYears[0] ||
-            defaultAcademicYear,
-          semester: (remoteSettings.semester as string) || structure.semesters[0] || "1st Semester",
+          academicYear,
+          semester: selectedSemester?.name ?? "",
         }));
       })
-      .catch(() => {
-        setAcademicStructure({ academicYears: [], yearLevels: [], semesters: [] });
+      .catch((error: unknown) => {
+        toast.error(error instanceof Error ? error.message : "Unable to load academic settings.");
       })
       .finally(() => setLoading(false));
-  }, [defaultAcademicYear]);
+  }, []);
 
   const toggle = (key: keyof typeof settings) => {
     setSettings((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -114,15 +121,23 @@ function AdminSettings() {
             <label className="text-xs font-medium text-muted-foreground">Academic Year</label>
             <select
               value={settings.academicYear}
-              onChange={(e) => setSettings((p) => ({ ...p, academicYear: e.target.value }))}
+              onChange={(e) => {
+                const year = academicMetadata?.years.find((entry) => entry.code === e.target.value);
+                const firstSemester = academicMetadata?.semesters.find(
+                  (semester) => semester.academicYearId === year?.id,
+                );
+                setSettings((p) => ({
+                  ...p,
+                  academicYear: e.target.value,
+                  semester: firstSemester?.name ?? "",
+                }));
+              }}
+              disabled={!academicMetadata?.years.length}
               className="w-full rounded-lg border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-accent"
             >
-              {(academicStructure.academicYears.length
-                ? academicStructure.academicYears
-                : [defaultAcademicYear]
-              ).map((year) => (
-                <option key={year} value={year}>
-                  {year}
+              {(academicMetadata?.years ?? []).map((year) => (
+                <option key={year.id} value={year.code}>
+                  {year.name}
                 </option>
               ))}
             </select>
@@ -132,14 +147,12 @@ function AdminSettings() {
             <select
               value={settings.semester}
               onChange={(e) => setSettings((p) => ({ ...p, semester: e.target.value }))}
+              disabled={!academicMetadata?.semesters.length}
               className="w-full rounded-lg border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-accent"
             >
-              {(academicStructure.semesters.length
-                ? academicStructure.semesters
-                : ["1st Semester", "2nd Semester", "Summer"]
-              ).map((semester) => (
-                <option key={semester} value={semester}>
-                  {semester}
+              {selectedSemesters.map((semester) => (
+                <option key={semester.id} value={semester.name}>
+                  {semester.name}
                 </option>
               ))}
             </select>

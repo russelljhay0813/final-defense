@@ -15,7 +15,6 @@ import {
   fetchAnnouncements,
   type StudentEnrollment,
 } from "@/lib/api";
-import { SEMESTERS } from "@/lib/subjects-store";
 
 export const Route = createFileRoute("/dashboard/faculty/")({
   component: FacultyDashboard,
@@ -157,22 +156,18 @@ function FacultyDashboard() {
           (g.status === "submitted" || g.status === "finalized"),
       ).length,
     );
-    const now = new Date();
-    const currentMonth = now.getMonth();
-    const computedSemester = currentMonth >= 6 ? SEMESTERS[0] : SEMESTERS[1];
-    const currentAcademicYearCode = `${now.getFullYear()}-${now.getFullYear() + 1}`;
-    const currentOffering = facultyOnly.find(
-      (offering) =>
-        offering.academicYearCode === currentAcademicYearCode &&
-        offering.semesterName === computedSemester,
-    );
     const fallbackOffering = facultyOnly[0];
-    setCurrentSemester(user.semester || currentOffering?.semesterName || computedSemester);
+    setCurrentSemester(
+      typeof window === "undefined"
+        ? fallbackOffering?.semesterName || "—"
+        : localStorage.getItem("piat:faculty-semester") || fallbackOffering?.semesterName || "—",
+    );
     setCurrentAcademicYear(
-      user.academicYear ||
-        currentOffering?.academicYearCode ||
-        fallbackOffering?.academicYearCode ||
-        "—",
+      typeof window === "undefined"
+        ? fallbackOffering?.academicYearCode || "—"
+        : localStorage.getItem("piat:faculty-academic-year") ||
+            fallbackOffering?.academicYearCode ||
+            "—",
     );
     setNotifications(notificationData.slice(0, 5));
     setRecentAnnouncements(
@@ -188,7 +183,7 @@ function FacultyDashboard() {
           createdAt: a.createdAt ?? Date.now(),
         })),
     );
-  }, [user?.id, user?.semester, user?.academicYear]);
+  }, [user?.id]);
 
   useEffect(() => {
     loadFacultyData();

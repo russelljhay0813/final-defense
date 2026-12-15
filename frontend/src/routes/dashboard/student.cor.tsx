@@ -40,21 +40,24 @@ function StudentCor() {
   const [printMode, setPrintMode] = useState<"period" | "history">("period");
   const [selectedAcademicYearId, setSelectedAcademicYearId] = useState("");
   const [selectedSemesterId, setSelectedSemesterId] = useState("");
+  const [academicYearOptions, setAcademicYearOptions] = useState<{ id: string; label: string }[]>(
+    [],
+  );
+  const [semesterOptions, setSemesterOptions] = useState<
+    { id: string; academicYearId: string; label: string }[]
+  >([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const periods = getStudentEnrollmentPeriods(enrollments);
-  const academicYears = [
-    ...new Map(
-      periods.map((period) => [
-        period.academicYearId,
-        { id: period.academicYearId, label: period.academicYear },
-      ]),
-    ).values(),
-  ];
-  const selectedYearPeriods = periods.filter(
+  const allPeriods = getStudentEnrollmentPeriods(enrollments);
+  const activeYearIds = new Set(academicYearOptions.map((year) => year.id));
+  const activeSemesterIds = new Set(semesterOptions.map((semester) => semester.id));
+  const periods = allPeriods.filter(
+    (period) =>
+      activeYearIds.has(period.academicYearId) && activeSemesterIds.has(period.semesterId),
+  );
+  const selectedYearPeriods = semesterOptions.filter(
     (period) => period.academicYearId === selectedAcademicYearId,
   );
-
   useEffect(() => {
     let active = true;
     setData(null);
@@ -76,29 +79,39 @@ function StudentCor() {
     ])
       .then(([result, gradeResult, metadata]) => {
         if (!active) return;
-        const validEnrollments = result.filter((enrollment) => {
-          const academicYear = metadata.years.find((year) => year.id === enrollment.academicYearId);
-          const semester = metadata.semesters.find((entry) => entry.id === enrollment.semesterId);
-          return (
-            enrollment.status !== "dropped" &&
-            Boolean(academicYear) &&
-            semester?.academicYearId === enrollment.academicYearId
-          );
-        });
+        const validEnrollments = result.filter((enrollment) => enrollment.status !== "dropped");
+        setAcademicYearOptions(metadata.years.map((year) => ({ id: year.id, label: year.name })));
+        setSemesterOptions(
+          metadata.semesters.map((semester) => ({
+            id: semester.id,
+            academicYearId: semester.academicYearId,
+            label: semester.name,
+          })),
+        );
         setEnrollments(validEnrollments);
         setGrades(gradeResult);
         const availablePeriods = getStudentEnrollmentPeriods(validEnrollments);
+        const activePeriods = availablePeriods.filter(
+          (period) =>
+            metadata.years.some((year) => year.id === period.academicYearId) &&
+            metadata.semesters.some((semester) => semester.id === period.semesterId),
+        );
         const currentPeriod = metadata.currentContext
-          ? availablePeriods.find(
+          ? activePeriods.find(
               (period) =>
                 period.academicYearId === metadata.currentContext?.academicYearId &&
                 period.semesterId === metadata.currentContext?.semesterId,
             )
           : null;
-        const selectedPeriod = currentPeriod ?? availablePeriods[0];
+        const selectedPeriod = currentPeriod ?? activePeriods[0];
         if (selectedPeriod) {
           setSelectedAcademicYearId(selectedPeriod.academicYearId);
           setSelectedSemesterId(selectedPeriod.semesterId);
+        } else if (metadata.currentContext) {
+          setSelectedAcademicYearId(metadata.currentContext.academicYearId);
+          setSelectedSemesterId(metadata.currentContext.semesterId);
+          setError("No enrollment is available for the selected academic period.");
+          setLoading(false);
         } else {
           setError("No enrollment history is available to generate a Certificate of Registration.");
           setLoading(false);
@@ -140,8 +153,11 @@ function StudentCor() {
 
   const handleAcademicYearChange = (academicYearId: string) => {
     const firstPeriod = periods.find((period) => period.academicYearId === academicYearId);
+    const firstSemester = semesterOptions.find(
+      (semester) => semester.academicYearId === academicYearId,
+    );
     setSelectedAcademicYearId(academicYearId);
-    setSelectedSemesterId(firstPeriod?.semesterId || "");
+    setSelectedSemesterId(firstPeriod?.semesterId || firstSemester?.id || "");
   };
 
   const year = (value: string) => Number(value.match(/\d{4}/)?.[0] ?? 0);
@@ -191,9 +207,9 @@ function StudentCor() {
             className="w-full rounded-md border bg-background px-3 py-2 font-normal"
             value={selectedAcademicYearId}
             onChange={(event) => handleAcademicYearChange(event.target.value)}
-            disabled={academicYears.length === 0}
+            disabled={academicYearOptions.length === 0}
           >
-            {academicYears.map((year) => (
+            {academicYearOptions.map((year) => (
               <option key={year.id} value={year.id}>
                 {year.label}
               </option>
@@ -210,8 +226,8 @@ function StudentCor() {
             disabled={selectedYearPeriods.length === 0}
           >
             {selectedYearPeriods.map((period) => (
-              <option key={period.semesterId} value={period.semesterId}>
-                {period.semester}
+              <option key={period.id} value={period.id}>
+                {period.label}
               </option>
             ))}
           </select>
@@ -343,59 +359,65 @@ function StudentCor() {
                 {data.student.name} - {data.student.studentId}
               </p>
             </div>
-            {chronologicalPeriods.map((period) => {
-              const periodEnrollments = enrollments.filter(
-                (enrollment) =>
-                  enrollment.academicYearId === period.academicYearId &&
-                  enrollment.semesterId === period.semesterId &&
-                  enrollment.status !== "dropped",
-              );
-              return (
-                <section key={period.key} className="academic-history-section mb-6">
-                  <h3 className="mb-2 text-sm font-bold">
-                    {period.academicYear} - {period.semester}
-                  </h3>
-                  <table className="w-full border-collapse text-xs">
-                    <thead>
-                      <tr className="bg-primary text-white">
-                        <th className="border px-2 py-2 text-left">Code</th>
-                        <th className="border px-2 py-2 text-left">Description</th>
-                        <th className="border px-2 py-2 text-center">Units</th>
-                        <th className="border px-2 py-2 text-center">Final Grade</th>
-                        <th className="border px-2 py-2 text-left">Remarks</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {periodEnrollments.map((enrollment) => {
-                        const grade = grades.find(
-                          (entry) =>
-                            entry.subjectOfferingId === enrollment.subjectOfferingId &&
-                            entry.status !== "draft" &&
-                            (entry.period === "final" || entry.type === "overall"),
-                        );
-                        const remark =
-                          enrollment.status === "completed" || grade
-                            ? displayGradeRemark(grade?.remarks, grade?.grade)
-                            : "Pending";
-                        return (
-                          <tr key={enrollment.id}>
-                            <td className="border px-2 py-2">{enrollment.subjectCode || "-"}</td>
-                            <td className="border px-2 py-2">{enrollment.subjectTitle || "-"}</td>
-                            <td className="border px-2 py-2 text-center">
-                              {enrollment.units ?? 0}
-                            </td>
-                            <td className="border px-2 py-2 text-center">
-                              {grade?.grade !== undefined ? grade.grade.toFixed(2) : "-"}
-                            </td>
-                            <td className="border px-2 py-2">{remark}</td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </section>
-              );
-            })}
+            {[...allPeriods]
+              .sort(
+                (left, right) =>
+                  year(left.academicYear) - year(right.academicYear) ||
+                  semesterSequence(left.semester) - semesterSequence(right.semester),
+              )
+              .map((period) => {
+                const periodEnrollments = enrollments.filter(
+                  (enrollment) =>
+                    enrollment.academicYearId === period.academicYearId &&
+                    enrollment.semesterId === period.semesterId &&
+                    enrollment.status !== "dropped",
+                );
+                return (
+                  <section key={period.key} className="academic-history-section mb-6">
+                    <h3 className="mb-2 text-sm font-bold">
+                      {period.academicYear} - {period.semester}
+                    </h3>
+                    <table className="w-full border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-primary text-white">
+                          <th className="border px-2 py-2 text-left">Code</th>
+                          <th className="border px-2 py-2 text-left">Description</th>
+                          <th className="border px-2 py-2 text-center">Units</th>
+                          <th className="border px-2 py-2 text-center">Final Grade</th>
+                          <th className="border px-2 py-2 text-left">Remarks</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {periodEnrollments.map((enrollment) => {
+                          const grade = grades.find(
+                            (entry) =>
+                              entry.subjectOfferingId === enrollment.subjectOfferingId &&
+                              entry.status !== "draft" &&
+                              (entry.period === "final" || entry.type === "overall"),
+                          );
+                          const remark =
+                            enrollment.status === "completed" || grade
+                              ? displayGradeRemark(grade?.remarks, grade?.grade)
+                              : "Pending";
+                          return (
+                            <tr key={enrollment.id}>
+                              <td className="border px-2 py-2">{enrollment.subjectCode || "-"}</td>
+                              <td className="border px-2 py-2">{enrollment.subjectTitle || "-"}</td>
+                              <td className="border px-2 py-2 text-center">
+                                {enrollment.units ?? 0}
+                              </td>
+                              <td className="border px-2 py-2 text-center">
+                                {grade?.grade !== undefined ? grade.grade.toFixed(2) : "-"}
+                              </td>
+                              <td className="border px-2 py-2">{remark}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </section>
+                );
+              })}
             <p className="mt-4 border-t pt-3 text-xs text-slate-600">
               Historical record - not a current Certificate of Registration.
             </p>

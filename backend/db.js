@@ -1335,18 +1335,6 @@ export async function initDb(db) {
         start: "2026-06-01",
         end: "2027-03-31",
       },
-      {
-        code: "2027-2028",
-        name: "Academic Year 2027-2028",
-        start: "2027-06-01",
-        end: "2028-03-31",
-      },
-      {
-        code: "2028-2029",
-        name: "Academic Year 2028-2029",
-        start: "2028-06-01",
-        end: "2029-03-31",
-      },
     ];
     const now = Date.now();
     for (const y of years) {
@@ -1364,7 +1352,6 @@ export async function initDb(db) {
       const semesters = [
         { code: "1st Semester", name: "First Semester", seq: 1 },
         { code: "2nd Semester", name: "Second Semester", seq: 2 },
-        { code: "Summer", name: "Summer Term", seq: 3 },
       ];
       for (const s of semesters) {
         await run(
@@ -1378,11 +1365,13 @@ export async function initDb(db) {
   }
 
   // Keep the semester catalog available for every academic year, including databases created before this schema was normalized.
-  const academicYears = await all(db, "SELECT id, code FROM academicYears");
+  const academicYears = await all(
+    db,
+    "SELECT id, code FROM academicYears WHERE status = 'active'",
+  );
   const semesterTemplates = [
     { code: "1st Semester", name: "First Semester", sequence: 1 },
     { code: "2nd Semester", name: "Second Semester", sequence: 2 },
-    { code: "Summer", name: "Summer Term", sequence: 3 },
   ];
   for (const academicYear of academicYears) {
     for (const semester of semesterTemplates) {
@@ -3344,7 +3333,7 @@ export async function initDb(db) {
     const now = Date.now();
     const defaults = [
       { key: "schoolName", value: "Philtech Institute Of Arts And Technology", type: "string" },
-      { key: "academicYear", value: "2025-2026", type: "string" },
+      { key: "academicYear", value: "2026-2027", type: "string" },
       { key: "semester", value: "1st Semester", type: "string" },
       { key: "enrollmentOpen", value: "true", type: "boolean" },
       { key: "emailNotifications", value: "true", type: "boolean" },

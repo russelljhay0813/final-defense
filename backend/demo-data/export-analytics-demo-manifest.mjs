@@ -10,7 +10,7 @@ const databasePath = path.join(rootDir, "database", "piat-analytics-demo.sqlite"
 const sourcePath = path.join(rootDir, "database", "piat.db");
 const manifestPath = path.join(rootDir, "database", "piat-analytics-demo-manifest.csv");
 const verificationPath = path.join(rootDir, "database", "piat-analytics-demo-verification.json");
-const expectedMarker = "PIAT_ANALYTICS_DEMO_2028_SYNTHETIC_V1";
+const expectedMarker = "PIAT_ANALYTICS_DEMO_2027_SYNTHETIC_V1";
 
 function openDatabase() {
   return new Promise((resolve, reject) => {
@@ -87,6 +87,7 @@ async function main() {
        JOIN sections sec ON sec.id = o.sectionId
        JOIN academicYears ay ON ay.id = o.academicYearId
        WHERE e.status IN ('enrolled', 'completed') AND o.status = 'active'
+         AND ay.status = 'active'
        GROUP BY e.studentId, ay.code, sec.yearLevel
        ORDER BY ay.code, sec.yearLevel`,
     );
@@ -103,7 +104,7 @@ async function main() {
         "program",
         "registration_year",
         "status",
-        ...["2025-2026", "2026-2027", "2027-2028"].map((year) => `${year}_year_level`),
+        ...["2025-2026", "2026-2027"].map((year) => `${year}_year_level`),
         "enrolled_academic_years",
       ],
     ];
@@ -117,7 +118,6 @@ async function main() {
         student.status,
         progress["2025-2026"] || "",
         progress["2026-2027"] || "",
-        progress["2027-2028"] || "",
         Object.keys(progress).length,
       ]);
     }
@@ -131,6 +131,7 @@ async function main() {
        LEFT JOIN subjectOfferings o ON o.academicYearId = ay.id AND o.status = 'active'
        LEFT JOIN enrollments e ON e.subjectOfferingId = o.id
          AND e.status IN ('enrolled', 'completed')
+       WHERE ay.status = 'active'
        GROUP BY ay.id, ay.code
        ORDER BY ay.code`,
     );
@@ -169,7 +170,7 @@ async function main() {
          AND o.academicYearId = ay.id AND o.status = 'active'
        LEFT JOIN enrollments e ON e.subjectOfferingId = o.id
          AND e.status IN ('enrolled', 'completed')
-       WHERE program.status = 'active'
+       WHERE program.status = 'active' AND ay.status = 'active'
        GROUP BY ay.code, program.id, program.name
        ORDER BY ay.code, program.name`,
     );
@@ -183,7 +184,7 @@ async function main() {
        LEFT JOIN sections sec ON sec.id = o.sectionId
        LEFT JOIN enrollments e ON e.subjectOfferingId = o.id
          AND e.status IN ('enrolled', 'completed')
-       WHERE sec.yearLevel IS NOT NULL
+       WHERE sec.yearLevel IS NOT NULL AND ay.status = 'active'
        GROUP BY ay.code, sec.yearLevel
        ORDER BY ay.code, sec.yearLevel`,
     );

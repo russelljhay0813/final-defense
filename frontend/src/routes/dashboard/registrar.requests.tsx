@@ -1,12 +1,14 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useState } from "react";
 import {
+  fetchAcademicMetadata,
   fetchStudentRequest,
   fetchStudentRequests,
   fetchStudentRequestTypes,
   updateStudentRequestStatus,
   type StudentRequest,
   type StudentRequestType,
+  type AcademicMetadata,
 } from "@/lib/api";
 import { RegistrarBreadcrumb } from "@/components/RegistrarBreadcrumb";
 import { Input } from "@/components/ui/input";
@@ -27,7 +29,7 @@ const requestStatuses = [
 function RegistrarRequests() {
   const [types, setTypes] = useState<StudentRequestType[]>([]);
   const [requests, setRequests] = useState<StudentRequest[]>([]);
-  const [academicYears, setAcademicYears] = useState<string[]>([]);
+  const [academicYears, setAcademicYears] = useState<AcademicMetadata["years"]>([]);
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("");
   const [requestTypeId, setRequestTypeId] = useState("");
@@ -54,18 +56,8 @@ function RegistrarRequests() {
       .catch((error: unknown) =>
         toast.error(error instanceof Error ? error.message : "Could not load request types"),
       );
-    fetchStudentRequests()
-      .then((rows) =>
-        setAcademicYears(
-          [
-            ...new Set(
-              rows
-                .map((request) => request.academicYear)
-                .filter((year): year is string => Boolean(year)),
-            ),
-          ].sort(),
-        ),
-      )
+    fetchAcademicMetadata()
+      .then((metadata) => setAcademicYears(metadata.years))
       .catch((error: unknown) =>
         toast.error(error instanceof Error ? error.message : "Could not load academic years"),
       );
@@ -160,8 +152,8 @@ function RegistrarRequests() {
         >
           <option value="">All academic years</option>
           {academicYears.map((year) => (
-            <option key={year} value={year}>
-              {year}
+            <option key={year.id} value={year.code}>
+              {year.name}
             </option>
           ))}
         </select>

@@ -16,13 +16,15 @@ import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { submitRegistration } from "@/lib/registrations-store";
 import {
+  fetchAcademicMetadata,
   fetchAcademicStructure,
   fetchPrograms,
   fetchStudentById,
+  type AcademicMetadata,
   type StudentRegistration,
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
-import { YEAR_LEVELS, SEMESTERS } from "@/lib/subjects-store";
+import { YEAR_LEVELS } from "@/lib/subjects-store";
 import { fetchBarangays, fetchCities, fetchProvinces, fetchRegions, type LocationOption } from "@/lib/locations";
 
 export const Route = createFileRoute("/register")({
@@ -100,9 +102,9 @@ function RegisterPage() {
     yearLevels: [] as string[],
     semesters: [] as string[],
   });
+  const [academicMetadata, setAcademicMetadata] = useState<AcademicMetadata | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [studentRecord, setStudentRecord] = useState<StudentRegistration | null>(null);
-  const currentYear = new Date().getFullYear();
   const [previewData, setPreviewData] = useState<FormState | null>(null);
   const [regions, setRegions] = useState<LocationOption[]>([]);
   const [provinces, setProvinces] = useState<LocationOption[]>([]);
@@ -138,8 +140,8 @@ function RegisterPage() {
       // Academic fields are not stored on student, but we pre-fill from user context if available (from previous login)
       program: user?.program || "",
       yearLevel: user?.yearLevel || YEAR_LEVELS[0],
-      semester: user?.semester || SEMESTERS[0],
-      academicYear: user?.academicYear || `${currentYear}-${currentYear + 1}`,
+      semester: user?.semester || "",
+      academicYear: user?.academicYear || "",
     },
   });
 
@@ -197,20 +199,45 @@ function RegisterPage() {
   }, [form, navigate, user?.studentId, user?.token]);
 
   useEffect(() => {
-    Promise.all([fetchPrograms(), fetchAcademicStructure()])
-      .then(([programData, structureData]) => {
+    Promise.all([fetchPrograms(), fetchAcademicStructure(), fetchAcademicMetadata()])
+      .then(([programData, structureData, metadata]) => {
         setPrograms(programData);
         setAcademicStructure(structureData);
+        setAcademicMetadata(metadata);
+        const currentAcademicYear = form.getValues("academicYear");
+        const selectedYear =
+          metadata.years.find((year) => year.code === currentAcademicYear) ??
+          metadata.years.find((year) => year.id === metadata.currentContext?.academicYearId) ??
+          metadata.years[metadata.years.length - 1];
+        const selectedSemester =
+          metadata.semesters.find(
+            (semester) =>
+              semester.academicYearId === selectedYear?.id &&
+              (semester.name === form.getValues("semester") ||
+                semester.id === metadata.currentContext?.semesterId),
+          ) ?? metadata.semesters.find((semester) => semester.academicYearId === selectedYear?.id);
+        form.setValue("academicYear", selectedYear?.code ?? "");
+        form.setValue("semester", selectedSemester?.name ?? "");
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         setPrograms([]);
         setAcademicStructure({ academicYears: [], yearLevels: [], semesters: [] });
+        setSubmissionError(
+          error instanceof Error ? error.message : "Unable to load academic periods.",
+        );
       });
-  }, []);
+  }, [form]);
 
     const selectedRegion = form.watch("region");
     const selectedProvince = form.watch("province");
     const selectedCity = form.watch("city");
+    const selectedAcademicYear = academicMetadata?.years.find(
+      (year) => year.code === form.watch("academicYear"),
+    );
+    const selectedSemesters =
+      academicMetadata?.semesters.filter(
+        (semester) => semester.academicYearId === selectedAcademicYear?.id,
+      ) ?? [];
 
     useEffect(() => {
       fetchRegions().then(setRegions).catch(() => setRegions([]));
@@ -620,20 +647,36 @@ function RegisterPage() {
                     </select>
                   </Field>
                   <Field label="Semester *" error={form.formState.errors.semester?.message}>
-                    <select {...form.register("semester")} className="input">
-                      {(academicStructure.semesters.length ? academicStructure.semesters : SEMESTERS).map((s, index) => (
-                        <option key={`${s}-${index}`} value={s}>
-                          {s}
+                    <select {...form.register("semester")} className="input" disabled={!selectedSemesters.length}>
+                      {selectedSemesters.map((semester) => (
+                        <option key={semester.id} value={semester.name}>
+                          {semester.name}
                         </option>
                       ))}
                     </select>
                   </Field>
                   <Field label="Academic Year *" error={form.formState.errors.academicYear?.message}>
-                    <select {...form.register("academicYear")} className="input">
+                    <select
+                      {...form.register("academicYear")}
+                      className="input"
+                      disabled={!academicMetadata?.years.length}
+                      onChange={(event) => {
+                        const selectedYear = academicMetadata?.years.find(
+                          (year) => year.code === event.target.value,
+                        );
+                        const firstSemester = academicMetadata?.semesters.find(
+                          (semester) => semester.academicYearId === selectedYear?.id,
+                        );
+                        form.setValue("academicYear", event.target.value, { shouldValidate: true });
+                        form.setValue("semester", firstSemester?.name ?? "", {
+                          shouldValidate: true,
+                        });
+                      }}
+                    >
                       <option value="">Select academic year...</option>
-                      {academicStructure.academicYears.map((y) => (
-                        <option key={y} value={y}>
-                          {y}
+                      {academicMetadata?.years.map((year) => (
+                        <option key={year.id} value={year.code}>
+                          {year.name}
                         </option>
                       ))}
                     </select>

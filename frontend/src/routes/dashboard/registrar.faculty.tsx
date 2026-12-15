@@ -95,6 +95,8 @@ function RegistrarFaculty() {
   const selectedTermOfferings = offerings.filter(
     (o) =>
       o.status === "active" &&
+      academicMetadata?.years.some((year) => year.id === o.academicYearId) &&
+      academicMetadata?.semesters.some((semester) => semester.id === o.semesterId) &&
       (academicYearId === "all" || o.academicYearId === academicYearId) &&
       (semesterId === "all" || o.semesterId === semesterId),
   );
@@ -193,10 +195,11 @@ function RegistrarFaculty() {
       ? (academicMetadata?.semesters ?? [])
       : (academicMetadata?.semesters.filter((semester) => semester.academicYearId === academicYearId) ??
         []);
-  const availableOfferingPool = offerings.filter((o) => o.status === "active");
-  const availableAcademicYears = Array.from(
-    new Set(availableOfferingPool.map((o) => o.academicYearCode).filter(Boolean)),
-  ).sort();
+  const activeYearIds = new Set(academicMetadata?.years.map((year) => year.id) ?? []);
+  const availableOfferingPool = offerings.filter(
+    (o) => o.status === "active" && activeYearIds.has(o.academicYearId),
+  );
+  const availableAcademicYears = academicMetadata?.years.map((year) => year.code) ?? [];
   const availablePrograms = Array.from(
     new Set(availableOfferingPool.map((o) => o.programName).filter(Boolean)),
   ).sort();
@@ -213,17 +216,13 @@ function RegistrarFaculty() {
         ),
       ).sort()
     : [];
+  const selectedAcademicYearId = academicMetadata?.years.find(
+    (year) => year.code === selectedAcademicYear,
+  )?.id;
   const availableSemesters = selectedProgram && selectedYearLevel
-      ? Array.from(
-          new Set(
-            filteredBeforeYear
-              .filter(
-                (o) => o.programName === selectedProgram && o.yearLevel === selectedYearLevel,
-              )
-              .map((o) => o.semesterName)
-              .filter(Boolean),
-          ),
-        ).sort()
+      ? (academicMetadata?.semesters
+          .filter((semester) => semester.academicYearId === selectedAcademicYearId)
+          .map((semester) => semester.name) ?? [])
       : [];
   const availableSections = selectedProgram && selectedYearLevel && selectedSemester
     ? Array.from(
@@ -325,7 +324,9 @@ function RegistrarFaculty() {
             <option value="all">All semesters</option>
             {academicSemesters.map((semester) => (
               <option key={semester.id} value={semester.id}>
-                {semester.name}
+                {academicYearId === "all"
+                  ? `${academicMetadata?.years.find((year) => year.id === semester.academicYearId)?.code ?? "Academic year"} - ${semester.name}`
+                  : semester.name}
               </option>
             ))}
           </select>

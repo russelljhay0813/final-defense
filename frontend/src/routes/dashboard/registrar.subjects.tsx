@@ -2,12 +2,14 @@ import { createFileRoute } from "@tanstack/react-router";
 import { Fragment, useState, useEffect } from "react";
 import { BookOpen, ChevronDown, ChevronRight, Plus, Search, X } from "lucide-react";
 import { motion } from "framer-motion";
-import { useSubjects, YEAR_LEVELS, SEMESTERS } from "@/lib/subjects-store";
+import { useSubjects, YEAR_LEVELS } from "@/lib/subjects-store";
 import {
   createSubject,
   createSubjectOffering,
+  fetchAcademicMetadata,
   fetchAcademicStructure,
   fetchSubjectOfferings,
+  type AcademicMetadata,
   type AcademicStructure,
 } from "@/lib/api";
 import { fetchUsers, fetchPrograms } from "@/lib/api";
@@ -47,6 +49,7 @@ function RegistrarSubjects() {
     yearLevels: [],
     semesters: [],
   });
+  const [academicMetadata, setAcademicMetadata] = useState<AcademicMetadata | null>(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [programFilter, setProgramFilter] = useState("All");
   const [yearFilter, setYearFilter] = useState("All");
@@ -72,7 +75,13 @@ function RegistrarSubjects() {
   const yearLevels = academicStructure.yearLevels.length
     ? academicStructure.yearLevels
     : YEAR_LEVELS;
-  const semesters = academicStructure.semesters.length ? academicStructure.semesters : SEMESTERS;
+  const selectedAcademicYear = academicMetadata?.years.find(
+    (year) => year.id === newSubject.academicYear,
+  );
+  const semesters =
+    academicMetadata?.semesters.filter(
+      (semester) => semester.academicYearId === selectedAcademicYear?.id,
+    ) ?? [];
 
   useEffect(() => {
     const loadFaculty = async () => {
@@ -85,8 +94,10 @@ function RegistrarSubjects() {
           fetchPrograms(),
           fetchAcademicStructure(),
         ]);
+        const metadata = await fetchAcademicMetadata();
         setPrograms(programData);
         setAcademicStructure(structureData);
+        setAcademicMetadata(metadata);
       } catch {
         setPrograms([]);
         setAcademicStructure({ academicYears: [], yearLevels: [], semesters: [] });
@@ -112,13 +123,20 @@ function RegistrarSubjects() {
     if (academicStructure.yearLevels.length && !newSubject.yearLevel) {
       setNewSubject((prev) => ({ ...prev, yearLevel: academicStructure.yearLevels[0] }));
     }
-    if (academicStructure.semesters.length && !newSubject.semester) {
-      setNewSubject((prev) => ({ ...prev, semester: academicStructure.semesters[0] }));
+    const latestYear = academicMetadata?.years[academicMetadata.years.length - 1];
+    if (latestYear && !newSubject.academicYear) {
+      setNewSubject((prev) => ({ ...prev, academicYear: latestYear.id }));
     }
-    if (academicStructure.academicYears.length && !newSubject.academicYear) {
-      setNewSubject((prev) => ({ ...prev, academicYear: academicStructure.academicYears[0] }));
+    const selectedYear = academicMetadata?.years.find(
+      (year) => year.id === newSubject.academicYear,
+    );
+    const firstSemester = academicMetadata?.semesters.find(
+      (semester) => semester.academicYearId === selectedYear?.id,
+    );
+    if (firstSemester && !newSubject.semester) {
+      setNewSubject((prev) => ({ ...prev, semester: firstSemester.id }));
     }
-  }, [academicStructure, newSubject.yearLevel, newSubject.semester, newSubject.academicYear]);
+  }, [academicStructure, academicMetadata, newSubject.yearLevel, newSubject.semester, newSubject.academicYear]);
 
   const filteredOfferings = offerings.filter((o) => {
     const matchProgram = programFilter === "All" || o.programName === programFilter;
@@ -295,9 +313,9 @@ function RegistrarSubjects() {
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="All">All Semesters</SelectItem>
-            {academicStructure.semesters.map((s) => (
-              <SelectItem key={s} value={s}>
-                {s}
+            {academicMetadata?.semesters.map((s) => (
+              <SelectItem key={s.id} value={s.name}>
+                {s.name}
               </SelectItem>
             ))}
           </SelectContent>
@@ -565,8 +583,8 @@ function RegistrarSubjects() {
                   </SelectTrigger>
                   <SelectContent>
                     {semesters.map((s) => (
-                      <SelectItem key={s} value={s}>
-                        {s}
+                      <SelectItem key={s.id} value={s.id}>
+                        {s.name}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -576,15 +594,24 @@ function RegistrarSubjects() {
                 <Label htmlFor="academicYear">Academic Year</Label>
                 <Select
                   value={newSubject.academicYear}
-                  onValueChange={(v) => setNewSubject({ ...newSubject, academicYear: v })}
+                  onValueChange={(v) => {
+                    const firstSemester = academicMetadata?.semesters.find(
+                      (semester) => semester.academicYearId === v,
+                    );
+                    setNewSubject({
+                      ...newSubject,
+                      academicYear: v,
+                      semester: firstSemester?.id ?? "",
+                    });
+                  }}
                 >
                   <SelectTrigger>
                     <SelectValue placeholder="Select academic year..." />
                   </SelectTrigger>
                   <SelectContent>
-                    {academicStructure.academicYears.map((y) => (
-                      <SelectItem key={y} value={y}>
-                        {y}
+                    {academicMetadata?.years.map((year) => (
+                      <SelectItem key={year.id} value={year.id}>
+                        {year.name}
                       </SelectItem>
                     ))}
                   </SelectContent>

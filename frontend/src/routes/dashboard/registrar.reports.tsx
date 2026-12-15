@@ -324,7 +324,9 @@ function RegistrarReports() {
             <option value="all">All semesters</option>
             {filteredSemesters.map((semester) => (
               <option key={semester.id} value={semester.id}>
-                {semester.name}
+                {enrollmentFilters.academicYearId === "all"
+                  ? `${academicMetadata?.years.find((year) => year.id === semester.academicYearId)?.code ?? "Academic year"} - ${semester.name}`
+                  : semester.name}
               </option>
             ))}
           </select>

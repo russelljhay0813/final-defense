@@ -2,9 +2,11 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { Printer, Search } from "lucide-react";
 import {
+  fetchAcademicMetadata,
   fetchCor,
   fetchEnrollments,
   fetchUsers,
+  type AcademicMetadata,
   type CorData,
   type StudentEnrollment,
   type UserAccount,
@@ -26,27 +28,58 @@ function RegistrarCor() {
   const [enrollments, setEnrollments] = useState<StudentEnrollment[]>([]);
   const [selectedAcademicYearId, setSelectedAcademicYearId] = useState("");
   const [selectedSemesterId, setSelectedSemesterId] = useState("");
+  const [academicYearOptions, setAcademicYearOptions] = useState<{ id: string; label: string }[]>(
+    [],
+  );
+  const [semesterOptions, setSemesterOptions] = useState<
+    { id: string; academicYearId: string; label: string }[]
+  >([]);
+  const [academicMetadata, setAcademicMetadata] = useState<AcademicMetadata | null>(null);
+  const [metadataReady, setMetadataReady] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [periodsLoading, setPeriodsLoading] = useState(false);
   const requestId = useRef(0);
-  const periods = getStudentEnrollmentPeriods(enrollments);
-  const academicYears = [
-    ...new Map(
-      periods.map((period) => [
-        period.academicYearId,
-        { id: period.academicYearId, label: period.academicYear },
-      ]),
-    ).values(),
-  ];
-  const selectedYearPeriods = periods.filter(
+  const activeYearIds = new Set(academicYearOptions.map((year) => year.id));
+  const activeSemesterIds = new Set(semesterOptions.map((semester) => semester.id));
+  const periods = getStudentEnrollmentPeriods(enrollments).filter(
+    (period) =>
+      activeYearIds.has(period.academicYearId) && activeSemesterIds.has(period.semesterId),
+  );
+  const selectedYearPeriods = semesterOptions.filter(
     (period) => period.academicYearId === selectedAcademicYearId,
   );
 
   useEffect(() => {
+    let active = true;
+    fetchAcademicMetadata()
+      .then((metadata) => {
+        if (!active) return;
+        setAcademicMetadata(metadata);
+        setAcademicYearOptions(metadata.years.map((year) => ({ id: year.id, label: year.name })));
+        setSemesterOptions(
+          metadata.semesters.map((semester) => ({
+            id: semester.id,
+            academicYearId: semester.academicYearId,
+            label: semester.name,
+          })),
+        );
+        setSelectedAcademicYearId(metadata.currentContext?.academicYearId ?? "");
+        setSelectedSemesterId(metadata.currentContext?.semesterId ?? "");
+      })
+      .catch((err: unknown) => {
+        if (active)
+          setError(err instanceof Error ? err.message : "Unable to load academic periods.");
+      })
+      .finally(() => {
+        if (active) setMetadataReady(true);
+      });
     fetchUsers("student")
       .then(setStudents)
       .catch(() => setStudents([]));
+    return () => {
+      active = false;
+    };
   }, []);
 
   const loadCor = async () => {
@@ -100,12 +133,17 @@ function RegistrarCor() {
       .then((result) => {
         if (requestId.current !== currentRequestId) return;
         setEnrollments(result);
-        const [latestPeriod] = getStudentEnrollmentPeriods(result);
+        const [latestPeriod] = getStudentEnrollmentPeriods(result).filter(
+          (period) =>
+            activeYearIds.has(period.academicYearId) && activeSemesterIds.has(period.semesterId),
+        );
         if (latestPeriod) {
           setSelectedAcademicYearId(latestPeriod.academicYearId);
           setSelectedSemesterId(latestPeriod.semesterId);
           setError("");
         } else {
+          setSelectedAcademicYearId(academicMetadata?.currentContext?.academicYearId ?? "");
+          setSelectedSemesterId(academicMetadata?.currentContext?.semesterId ?? "");
           setError("No active enrollment period is available for this student's COR.");
         }
       })
@@ -122,8 +160,11 @@ function RegistrarCor() {
   const handleAcademicYearChange = (academicYearId: string) => {
     requestId.current += 1;
     const firstPeriod = periods.find((period) => period.academicYearId === academicYearId);
+    const firstSemester = semesterOptions.find(
+      (period) => period.academicYearId === academicYearId,
+    );
     setSelectedAcademicYearId(academicYearId);
-    setSelectedSemesterId(firstPeriod?.semesterId || "");
+    setSelectedSemesterId(firstPeriod?.semesterId || firstSemester?.id || "");
     setCor(null);
     setError("");
     setLoading(false);
@@ -149,6 +190,7 @@ function RegistrarCor() {
           className="rounded-md border bg-background px-3 py-2 text-sm"
           value={selectedId}
           onChange={(event) => handleStudentChange(event.target.value)}
+          disabled={!metadataReady}
         >
           <option value="">Select student</option>
           {matches.map((student) => (
@@ -168,9 +210,9 @@ function RegistrarCor() {
             className="w-full rounded-md border bg-background px-3 py-2 font-normal"
             value={selectedAcademicYearId}
             onChange={(event) => handleAcademicYearChange(event.target.value)}
-            disabled={academicYears.length === 0 || periodsLoading}
+            disabled={academicYearOptions.length === 0 || periodsLoading}
           >
-            {academicYears.map((year) => (
+            {academicYearOptions.map((year) => (
               <option key={year.id} value={year.id}>
                 {year.label}
               </option>
@@ -193,8 +235,8 @@ function RegistrarCor() {
             disabled={selectedYearPeriods.length === 0 || periodsLoading}
           >
             {selectedYearPeriods.map((period) => (
-              <option key={period.semesterId} value={period.semesterId}>
-                {period.semester}
+              <option key={period.id} value={period.id}>
+                {period.label}
               </option>
             ))}
           </select>

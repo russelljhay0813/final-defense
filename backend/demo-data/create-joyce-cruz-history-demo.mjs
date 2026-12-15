@@ -21,7 +21,7 @@ const demoPath = path.resolve(
     path.join("database", "piat-joyce-cruz-teaching-history-demo.sqlite"),
 );
 const marker = "[SYNTHETIC-DEMO:JOYCE-HISTORY]";
-const years = ["2024-2025", "2025-2026", "2026-2027", "2027-2028"];
+const years = ["2025-2026", "2026-2027"];
 const classSizes = [15, 20, 25, 30];
 const fictionalStudents = [
   ["Althea", "Cruz"],
@@ -236,29 +236,11 @@ try {
   await dbApi.run(db, "DELETE FROM students WHERE id LIKE 'demo-joyce-student-%'");
   await dbApi.run(db, "DELETE FROM semesters WHERE id LIKE 'demo-joyce-sem-%'");
   await dbApi.run(db, "DELETE FROM academicYears WHERE id LIKE 'demo-joyce-ay-%'");
-  await dbApi.run(
-    db,
-    "DELETE FROM semesters WHERE code='Summer (2024-2025)' AND academicYearId IS NULL",
-  );
 
   const now = Date.now();
   for (const yearCode of years) {
     const found = await dbApi.get(db, "SELECT id FROM academicYears WHERE code=?", [yearCode]);
-    if (!found && yearCode === "2024-2025") {
-      await dbApi.run(
-        db,
-        `INSERT INTO academicYears (id,code,name,startDate,endDate,status,createdAt)
-         VALUES (?,?,?,?,?,'inactive',?)`,
-        [
-          "demo-joyce-ay-2024-2025",
-          "2024-2025",
-          `Academic Year 2024-2025 ${marker}`,
-          "2024-08-01",
-          "2025-05-31",
-          now,
-        ],
-      );
-    } else if (!found) {
+    if (!found) {
       throw new Error(`Required academic year ${yearCode} is missing from source reference data.`);
     }
   }
@@ -272,48 +254,12 @@ try {
         "SELECT id,name,sequence FROM semesters WHERE academicYearId=? AND sequence=? ORDER BY id LIMIT 1",
         [year.id, sequence],
       );
-      if (!semester && yearCode === "2024-2025") {
-        const name = sequence === 1 ? "First Semester" : "Second Semester";
-        const code = `${sequence === 1 ? "1st" : "2nd"} Semester (2024-2025) ${marker}`;
-        const id = `demo-joyce-sem-2024-2025-${sequence}`;
-        await dbApi.run(
-          db,
-          `INSERT INTO semesters (id,code,name,sequence,academicYearId,status,createdAt)
-           VALUES (?,?,?,?,?,'inactive',?)`,
-          [id, code, name, sequence, year.id, now],
-        );
-        semester = { id, name, sequence };
-      }
       if (!semester) {
         throw new Error(`${yearCode} is missing semester sequence ${sequence}.`);
       }
       periodIds.set(`${yearCode}:${sequence}`, { yearId: year.id, semesterId: semester.id });
     }
   }
-  const firstAcademicYear = await dbApi.get(
-    db,
-    "SELECT id FROM academicYears WHERE code='2024-2025'",
-  );
-  const summerSemester = await dbApi.get(
-    db,
-    "SELECT id FROM semesters WHERE academicYearId=? AND sequence=3",
-    [firstAcademicYear.id],
-  );
-  if (!summerSemester) {
-    await dbApi.run(
-      db,
-      `INSERT INTO semesters (id,code,name,sequence,academicYearId,status,createdAt)
-       VALUES (?,?,?,3,?,'inactive',?)`,
-      [
-        "demo-joyce-sem-2024-2025-3",
-        `Summer (2024-2025) ${marker}`,
-        "Summer Term",
-        firstAcademicYear.id,
-        now,
-      ],
-    );
-  }
-
   const studentIds = [];
   for (let index = 0; index < fictionalStudents.length; index += 1) {
     const [firstName, lastName] = fictionalStudents[index];

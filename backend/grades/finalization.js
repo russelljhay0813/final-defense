@@ -6,7 +6,7 @@
  * @returns {{ sql: string, params: Array }} SQL query and parameters
  */
 export function buildGradeFinalizationQuery(student, filters = {}) {
-  const conditions = ["g.studentId = ?"];
+  const conditions = ["g.studentId = ?", "ay.status = 'active'", "sem.status = 'active'"];
   const params = [String(student?.id || "")];
 
   conditions.push("g.status = ?");

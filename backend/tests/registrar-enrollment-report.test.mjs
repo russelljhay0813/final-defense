@@ -62,10 +62,14 @@ async function findFreePort() {
   return port;
 }
 
-async function request(route, token) {
+async function request(route, token, method = "GET", body) {
   try {
+    const headers = token ? { Authorization: `Bearer ${token}` } : {};
+    if (body !== undefined) headers["Content-Type"] = "application/json";
     const response = await fetch(`${baseUrl}${route}`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
     });
     const text = await response.text();
     let data;
@@ -109,10 +113,19 @@ async function waitForBackend() {
 async function insertAcademicFixtures(db) {
   const prefix = `report-${crypto.randomUUID()}`;
   const timestamp = Date.now();
-  const yearId = `${prefix}-year-current`;
+  const currentYear = await dbGet(
+    db,
+    "SELECT id, code FROM academicYears WHERE code = '2026-2027' AND status = 'active'",
+  );
+  assert.ok(currentYear, "configured academic year must exist");
+  const yearId = currentYear.id;
   const historicalYearId = `${prefix}-year-historical`;
-  const semesterOneId = `${prefix}-semester-one`;
-  const semesterTwoId = `${prefix}-semester-two`;
+  const semesterOneId = (
+    await dbGet(db, "SELECT id FROM semesters WHERE academicYearId = ? AND sequence = 1", [yearId])
+  ).id;
+  const semesterTwoId = (
+    await dbGet(db, "SELECT id FROM semesters WHERE academicYearId = ? AND sequence = 2", [yearId])
+  ).id;
   const historicalSemesterId = `${prefix}-semester-historical`;
   const programAId = `${prefix}-program-a`;
   const programBId = `${prefix}-program-b`;
@@ -131,39 +144,16 @@ async function insertAcademicFixtures(db) {
   await dbRun(
     db,
     `INSERT INTO academicYears (id, code, name, status, createdAt)
-     VALUES (?, ?, ?, 'active', ?), (?, ?, ?, 'active', ?)`,
-    [
-      yearId,
-      `${prefix}-AY`,
-      `${prefix} Academic Year`,
-      timestamp,
-      historicalYearId,
-      `${prefix}-HIST`,
-      `${prefix} Historical Year`,
-      timestamp,
-    ],
+     VALUES (?, ?, ?, 'inactive', ?)`,
+    [historicalYearId, `${prefix}-HIST`, `${prefix} Archived Academic Year`, timestamp],
   );
   await dbRun(
     db,
     `INSERT INTO semesters (id, code, name, sequence, academicYearId, status, createdAt)
-     VALUES (?, ?, 'Report First Semester', 1, ?, 'active', ?),
-            (?, ?, 'Report Second Semester', 2, ?, 'active', ?),
-            (?, ?, 'Report First Semester', 1, ?, 'active', ?)`,
-    [
-      semesterOneId,
-      `${prefix}-S1`,
-      yearId,
-      timestamp,
-      semesterTwoId,
-      `${prefix}-S2`,
-      yearId,
-      timestamp,
-      historicalSemesterId,
-      `${prefix}-HS1`,
-      historicalYearId,
-      timestamp,
-    ],
+     VALUES (?, ?, 'Archived First Semester', 1, ?, 'inactive', ?)`,
+    [historicalSemesterId, `${prefix}-HS1`, historicalYearId, timestamp],
   );
+
   await dbRun(
     db,
     `INSERT INTO programs (id, name, status, createdAt)
@@ -291,9 +281,9 @@ async function insertAcademicFixtures(db) {
     );
   }
 
-  await dbRun(db, "UPDATE settings SET value = ? WHERE key = 'academicYear'", [`${prefix}-AY`]);
+  await dbRun(db, "UPDATE settings SET value = ? WHERE key = 'academicYear'", [currentYear.code]);
   await dbRun(db, "UPDATE settings SET value = ? WHERE key = 'semester'", [
-    "Report First Semester",
+    "First Semester",
   ]);
   fixture = {
     yearId,
@@ -312,7 +302,7 @@ async function insertAcademicFixtures(db) {
     studentNumber: studentNumbers[0],
     currentOfferingId: `${prefix}-offering-0`,
     studentUserId: userIds[0],
-    currentYearCode: `${prefix}-AY`,
+    currentYearCode: currentYear.code,
   };
   adminToken = jwt.sign({ id: adminId, role: "admin" }, jwtSecret, { expiresIn: "1h" });
   registrarToken = jwt.sign({ id: registrarId, role: "registrar" }, jwtSecret, { expiresIn: "1h" });
@@ -616,8 +606,27 @@ test("report authorization remains limited to administrators and registrars", as
 test("academic metadata and dashboard counts remain consistent with distinct current-term students", async () => {
   const metadata = await request("/api/meta/academic-structure", adminToken);
   assert.equal(metadata.status, 200);
+  assert.deepEqual(
+    metadata.data.years.map((year) => year.code),
+    ["2025-2026", "2026-2027"],
+  );
+  for (const year of metadata.data.years) {
+    const yearSemesters = metadata.data.semesters.filter(
+      (semester) => semester.academicYearId === year.id,
+    );
+    assert.ok(yearSemesters.some((semester) => semester.name === "First Semester"));
+    assert.ok(yearSemesters.some((semester) => semester.name === "Second Semester"));
+  }
   assert.equal(metadata.data.currentContext.academicYearId, fixture.yearId);
   assert.equal(metadata.data.currentContext.semesterId, fixture.semesterOneId);
+
+  const rejectedInactiveYear = await request(
+    "/api/settings",
+    adminToken,
+    "PUT",
+    { academicYear: "2027-2028", semester: "First Semester" },
+  );
+  assert.equal(rejectedInactiveYear.status, 400);
 
   const analytics = await request("/api/dashboard/analytics", adminToken);
   assert.equal(analytics.status, 200);

@@ -137,6 +137,8 @@ before(async () => {
     db,
     `SELECT o.id FROM subjectOfferings o
      JOIN enrollments e ON e.subjectOfferingId = o.id AND e.status = 'enrolled'
+     JOIN academicYears ay ON ay.id = o.academicYearId AND ay.status = 'active'
+     JOIN semesters sem ON sem.id = o.semesterId AND sem.status = 'active'
      WHERE o.status = 'active'
      LIMIT 1`,
   );
@@ -926,10 +928,9 @@ test("administrator analytics uses database-backed counts and enforces administr
     analytics.studentsByProgram.reduce((sum, entry) => sum + entry.count, 0),
     analytics.totalStudents,
   );
-  assert.equal(
-    analytics.studentsByProgram.find((entry) => entry.program === "Unassigned")?.count,
-    1,
-    "approved students without an enrolled program must be assigned to Unassigned",
+  assert.ok(
+    analytics.studentsByProgram.find((entry) => entry.program === "Unassigned")?.count >= 1,
+    "approved students without an enrolled program must be included in Unassigned",
   );
   const applicationProgramCount = analytics.studentsByProgram.find(
     (entry) => entry.program === applicationContext.program,

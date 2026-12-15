@@ -458,7 +458,7 @@ export async function buildAnalytics(db, query) {
        LEFT JOIN enrollments e
          ON e.subjectOfferingId = annualOffering.id
          AND e.status IN ('enrolled', 'completed')
-       WHERE ay.code IN ('2024-2025', '2025-2026', '2026-2027')
+       WHERE ay.status = 'active'
        GROUP BY ay.id, ay.code
        ORDER BY ay.code`,
       [...(program ? [program.id] : []), ...(yearLevel && yearLevel !== "all" ? [yearLevel] : [])],
@@ -822,7 +822,7 @@ export async function buildAnalytics(db, query) {
     },
     annualComparison: {
       scope:
-        "Configured three-year comparison (2024-2025, 2025-2026, and 2026-2027) using distinct enrolled students across all semesters. Program and year-level filters apply; selected year, semester, section, and date range do not.",
+        "Configured active academic-year comparison using distinct enrolled students across all semesters. Program and year-level filters apply; selected year, semester, section, and date range do not.",
       byAcademicYear: annualComparison,
     },
     students: {

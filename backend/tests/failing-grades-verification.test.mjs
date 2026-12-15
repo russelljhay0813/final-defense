@@ -205,7 +205,7 @@ before(async () => {
   const program = await dbGet(db, "SELECT id, name FROM programs WHERE status = 'active' LIMIT 1");
   const currentYear = await dbGet(
     db,
-    "SELECT id, code FROM academicYears WHERE status = 'active' LIMIT 1",
+    "SELECT id, code FROM academicYears WHERE status = 'active' ORDER BY startDate DESC LIMIT 1",
   );
   const currentSemester = await dbGet(
     db,
@@ -236,13 +236,13 @@ before(async () => {
   const historicalYearId = "ay-synthetic-historical";
   await dbRun(
     db,
-    "INSERT OR IGNORE INTO academicYears (id, code, name, status, createdAt) VALUES (?, ?, ?, 'active', ?)",
+    "INSERT OR IGNORE INTO academicYears (id, code, name, status, createdAt) VALUES (?, ?, ?, 'inactive', ?)",
     [historicalYearId, "SY-2024-2025", "Synthetic 2024-2025", Date.now()],
   );
   const historicalSemesterId = "sem-synthetic-first";
   await dbRun(
     db,
-    "INSERT OR IGNORE INTO semesters (id, code, name, sequence, academicYearId, status, createdAt) VALUES (?, ?, ?, 1, ?, 'active', ?)",
+    "INSERT OR IGNORE INTO semesters (id, code, name, sequence, academicYearId, status, createdAt) VALUES (?, ?, ?, 1, ?, 'inactive', ?)",
     [historicalSemesterId, "SY-HIST-1", "1st Semester", historicalYearId, Date.now()],
   );
 

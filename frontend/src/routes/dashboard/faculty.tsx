@@ -1,6 +1,6 @@
 import { createFileRoute, Outlet } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { fetchAcademicStructure } from "@/lib/api";
+import { fetchAcademicMetadata } from "@/lib/api";
 
 export const Route = createFileRoute("/dashboard/faculty")({
   component: FacultyLayout,
@@ -9,32 +9,54 @@ export const Route = createFileRoute("/dashboard/faculty")({
 const TERM_EVENT = "piat:faculty-term-changed";
 
 function FacultyLayout() {
-  const [academicYears, setAcademicYears] = useState<string[]>([]);
-  const [semesters, setSemesters] = useState<string[]>([]);
+  const [academicYears, setAcademicYears] = useState<{ id: string; code: string; name: string }[]>(
+    [],
+  );
+  const [semesters, setSemesters] = useState<
+    { id: string; name: string; academicYearId: string }[]
+  >([]);
   const [academicYear, setAcademicYear] = useState(
     typeof window === "undefined" ? "" : localStorage.getItem("piat:faculty-academic-year") || "",
   );
   const [semester, setSemester] = useState(
     typeof window === "undefined" ? "" : localStorage.getItem("piat:faculty-semester") || "",
   );
+  const [loadError, setLoadError] = useState("");
+  const selectedSemesters = semesters.filter(
+    (entry) =>
+      entry.academicYearId === academicYears.find((year) => year.code === academicYear)?.id,
+  );
 
   useEffect(() => {
-    fetchAcademicStructure()
-      .then((structure) => {
-        setAcademicYears(structure.academicYears);
-        setSemesters(structure.semesters);
-        setAcademicYear((current) => current || structure.academicYears[0] || "");
-        setSemester((current) => current || structure.semesters[0] || "");
+    fetchAcademicMetadata()
+      .then((metadata) => {
+        setAcademicYears(metadata.years);
+        setSemesters(metadata.semesters);
+        const latestYear = metadata.years[metadata.years.length - 1];
+        const storedYear = metadata.years.find(
+          (year) => year.code === localStorage.getItem("piat:faculty-academic-year"),
+        );
+        const selectedYear = storedYear ?? latestYear;
+        const selectedSemester =
+          metadata.semesters.find(
+            (entry) =>
+              entry.id === metadata.currentContext?.semesterId &&
+              entry.academicYearId === selectedYear?.id,
+          ) ?? metadata.semesters.find((entry) => entry.academicYearId === selectedYear?.id);
+        const nextYear = selectedYear?.code ?? "";
+        const nextSemester = selectedSemester?.name ?? "";
+        setAcademicYear(nextYear);
+        setSemester(nextSemester);
+        publishTerm(nextYear, nextSemester);
       })
-      .catch(() => {
-        setAcademicYears([]);
-        setSemesters([]);
+      .catch((error: unknown) => {
+        setLoadError(error instanceof Error ? error.message : "Unable to load academic periods.");
       });
   }, []);
 
   const publishTerm = (nextYear: string, nextSemester: string) => {
-    if (nextYear) localStorage.setItem("piat:faculty-academic-year", nextYear);
-    if (nextSemester) localStorage.setItem("piat:faculty-semester", nextSemester);
+    localStorage.setItem("piat:faculty-academic-year", nextYear);
+    localStorage.setItem("piat:faculty-semester", nextSemester);
     window.dispatchEvent(
       new CustomEvent(TERM_EVENT, {
         detail: { academicYear: nextYear, semester: nextSemester },
@@ -51,14 +73,20 @@ function FacultyLayout() {
           className="rounded-md border bg-card px-2 py-1.5 text-xs"
           value={academicYear}
           onChange={(event) => {
+            const selectedYear = academicYears.find((year) => year.code === event.target.value);
+            const nextSemester =
+              semesters.find(
+                (entry) => entry.academicYearId === selectedYear?.id && entry.name === semester,
+              ) ?? semesters.find((entry) => entry.academicYearId === selectedYear?.id);
             setAcademicYear(event.target.value);
-            publishTerm(event.target.value, semester);
+            setSemester(nextSemester?.name ?? "");
+            publishTerm(event.target.value, nextSemester?.name ?? "");
           }}
+          disabled={!academicYears.length}
         >
-          <option value="">All years</option>
           {academicYears.map((year) => (
-            <option key={year} value={year}>
-              {year}
+            <option key={year.id} value={year.code}>
+              {year.name}
             </option>
           ))}
         </select>
@@ -70,15 +98,16 @@ function FacultyLayout() {
             setSemester(event.target.value);
             publishTerm(academicYear, event.target.value);
           }}
+          disabled={!selectedSemesters.length}
         >
-          <option value="">All semesters</option>
-          {semesters.map((value) => (
-            <option key={value} value={value}>
-              {value}
+          {selectedSemesters.map((value) => (
+            <option key={value.id} value={value.name}>
+              {value.name}
             </option>
           ))}
         </select>
       </div>
+      {loadError && <p className="px-4 py-2 text-sm text-destructive">{loadError}</p>}
       <Outlet />
     </div>
   );

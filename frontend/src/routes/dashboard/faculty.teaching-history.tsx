@@ -3,7 +3,7 @@ import { ArrowRight, BookOpen, Calendar, History, Search, Users } from "lucide-r
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { FacultyBreadcrumb } from "@/components/FacultyBreadcrumb";
 import {
-  fetchAcademicStructure,
+  fetchAcademicMetadata,
   fetchFacultyOfferings,
   getStoredFacultyTermFilters,
   type SubjectOffering,
@@ -15,8 +15,12 @@ export const Route = createFileRoute("/dashboard/faculty/teaching-history")({
 
 function TeachingHistoryPage() {
   const stored = getStoredFacultyTermFilters();
-  const [academicYears, setAcademicYears] = useState<string[]>([]);
-  const [semesters, setSemesters] = useState<string[]>([]);
+  const [academicYears, setAcademicYears] = useState<
+    Array<{ id: string; code: string; name: string }>
+  >([]);
+  const [semesters, setSemesters] = useState<
+    Array<{ id: string; name: string; academicYearId: string }>
+  >([]);
   const [academicYear, setAcademicYear] = useState(stored.academicYear || "");
   const [semester, setSemester] = useState(stored.semester || "");
   const [offerings, setOfferings] = useState<SubjectOffering[]>([]);
@@ -26,18 +30,36 @@ function TeachingHistoryPage() {
   const [section, setSection] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const selectedSemesters = academicYear
+    ? semesters.filter(
+        (entry) =>
+          entry.academicYearId === academicYears.find((year) => year.code === academicYear)?.id,
+      )
+    : [...new Map(semesters.map((entry) => [entry.name, entry])).values()];
 
   useEffect(() => {
-    fetchAcademicStructure()
-      .then((structure) => {
-        setAcademicYears(structure.academicYears);
-        setSemesters(structure.semesters);
+    fetchAcademicMetadata()
+      .then((metadata) => {
+        setAcademicYears(metadata.years);
+        setSemesters(metadata.semesters);
+        const validYear = metadata.years.find((year) => year.code === stored.academicYear);
+        const validSemester = metadata.semesters.find(
+          (entry) =>
+            entry.name === stored.semester && (!validYear || entry.academicYearId === validYear.id),
+        );
+        const nextYear = validYear?.code ?? "";
+        const nextSemester = validSemester?.name ?? "";
+        setAcademicYear(nextYear);
+        setSemester(nextSemester);
+        if (nextYear) localStorage.setItem("piat:faculty-academic-year", nextYear);
+        else localStorage.removeItem("piat:faculty-academic-year");
+        if (nextSemester) localStorage.setItem("piat:faculty-semester", nextSemester);
+        else localStorage.removeItem("piat:faculty-semester");
       })
-      .catch(() => {
-        setAcademicYears([]);
-        setSemesters([]);
+      .catch((caught: unknown) => {
+        setError(caught instanceof Error ? caught.message : "Unable to load academic periods.");
       });
-  }, []);
+  }, [stored.academicYear, stored.semester]);
 
   const loadOfferings = useCallback(async () => {
     setLoading(true);
@@ -86,8 +108,15 @@ function TeachingHistoryPage() {
 
   const selectAcademicYear = (value: string) => {
     setAcademicYear(value);
+    const year = academicYears.find((entry) => entry.code === value);
+    const nextSemester =
+      semesters.find((entry) => entry.academicYearId === year?.id && entry.name === semester)
+        ?.name ?? (value ? semesters.find((entry) => entry.academicYearId === year?.id)?.name : "");
+    setSemester(nextSemester ?? "");
     if (value) localStorage.setItem("piat:faculty-academic-year", value);
     else localStorage.removeItem("piat:faculty-academic-year");
+    if (nextSemester) localStorage.setItem("piat:faculty-semester", nextSemester);
+    else localStorage.removeItem("piat:faculty-semester");
   };
 
   const selectSemester = (value: string) => {
@@ -143,8 +172,8 @@ function TeachingHistoryPage() {
             >
               <option value="">All academic years</option>
               {academicYears.map((year) => (
-                <option key={year} value={year}>
-                  {year}
+                <option key={year.id} value={year.code}>
+                  {year.name}
                 </option>
               ))}
             </select>
@@ -157,9 +186,9 @@ function TeachingHistoryPage() {
               onChange={(event) => selectSemester(event.target.value)}
             >
               <option value="">All semesters</option>
-              {semesters.map((value) => (
-                <option key={value} value={value}>
-                  {value}
+              {selectedSemesters.map((value) => (
+                <option key={value.id} value={value.name}>
+                  {value.name}
                 </option>
               ))}
             </select>

@@ -148,10 +148,15 @@ async function recordCounts() {
 
 async function createAssignedOffering(faculty, suffix) {
   const db = openTestDatabase();
-  const academicYear = await dbGet(db, "SELECT id FROM academicYears LIMIT 1");
-  const semester = await dbGet(db, "SELECT id FROM semesters WHERE academicYearId = ? LIMIT 1", [
-    academicYear.id,
-  ]);
+  const academicYear = await dbGet(
+    db,
+    "SELECT id FROM academicYears WHERE status = 'active' ORDER BY startDate DESC LIMIT 1",
+  );
+  const semester = await dbGet(
+    db,
+    "SELECT id FROM semesters WHERE academicYearId = ? AND status = 'active' ORDER BY sequence LIMIT 1",
+    [academicYear.id],
+  );
   const program = await dbGet(db, "SELECT id FROM programs LIMIT 1");
   const curriculum = await dbGet(
     db,
@@ -1146,6 +1151,68 @@ test("sensitive role and resource boundaries reject unauthorized access without 
   assert.equal((await dbGet(integrityDb, "PRAGMA integrity_check")).integrity_check, "ok");
   assert.deepEqual(await dbAll(integrityDb, "PRAGMA foreign_key_check"), []);
   await closeDatabase(integrityDb);
+});
+
+test("inactive academic periods reject new grade and attendance entries", async () => {
+  const db = openTestDatabase();
+  const fixture = await dbGet(
+    db,
+    `SELECT s.studentId, o.id AS offeringId
+     FROM subjectOfferings o
+     JOIN academicYears ay ON ay.id = o.academicYearId AND ay.code = '2025-2026' AND ay.status = 'active'
+     JOIN semesters sem ON sem.id = o.semesterId AND sem.status = 'active'
+     JOIN enrollments e ON e.subjectOfferingId = o.id AND e.status = 'enrolled'
+     JOIN students s ON s.id = e.studentId
+     LIMIT 1`,
+  );
+  assert.ok(fixture, "isolated database must contain an enrollment for an allowed test period");
+  await dbRun(db, "UPDATE academicYears SET status = 'inactive' WHERE code = '2025-2026'");
+  await dbRun(
+    db,
+    "UPDATE semesters SET status = 'inactive' WHERE id = (SELECT semesterId FROM subjectOfferings WHERE id = ?)",
+    [fixture.offeringId],
+  );
+  const before = await Promise.all([
+    dbGet(db, "SELECT COUNT(*) AS count FROM grades WHERE subjectOfferingId = ?", [
+      fixture.offeringId,
+    ]),
+    dbGet(db, "SELECT COUNT(*) AS count FROM attendance WHERE subjectOfferingId = ?", [
+      fixture.offeringId,
+    ]),
+  ]);
+  await closeDatabase(db);
+
+  const grade = await request(
+    "POST",
+    "/api/grades",
+    { studentId: fixture.studentId, subjectOfferingId: fixture.offeringId, grade: 88 },
+    adminToken,
+  );
+  assert.equal(grade.status, 400);
+  const attendance = await request(
+    "POST",
+    "/api/attendance",
+    {
+      studentId: fixture.studentId,
+      subjectOfferingId: fixture.offeringId,
+      date: "2026-07-01",
+      status: "present",
+    },
+    adminToken,
+  );
+  assert.equal(attendance.status, 400);
+
+  const verify = openTestDatabase();
+  const after = await Promise.all([
+    dbGet(verify, "SELECT COUNT(*) AS count FROM grades WHERE subjectOfferingId = ?", [
+      fixture.offeringId,
+    ]),
+    dbGet(verify, "SELECT COUNT(*) AS count FROM attendance WHERE subjectOfferingId = ?", [
+      fixture.offeringId,
+    ]),
+  ]);
+  await closeDatabase(verify);
+  assert.deepEqual(after, before);
 });
 
 test("completed enrollments are excluded from roster and attendance submission", async () => {

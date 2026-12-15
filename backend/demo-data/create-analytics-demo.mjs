@@ -9,8 +9,8 @@ const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(scriptDir, "../..");
 const sourcePath = path.join(rootDir, "database", "piat.db");
 const outputPath = path.join(rootDir, "database", "piat-analytics-demo.sqlite");
-const marker = "PIAT_ANALYTICS_DEMO_2028_SYNTHETIC_V1";
-const enrollmentYears = ["2025-2026", "2026-2027", "2027-2028"];
+const marker = "PIAT_ANALYTICS_DEMO_2027_SYNTHETIC_V1";
+const enrollmentYears = ["2025-2026", "2026-2027"];
 const levels = ["1st Year", "2nd Year", "3rd Year"];
 const firstNames = [
   "Ariella",
@@ -222,7 +222,7 @@ async function main() {
     await execute(target, "BEGIN");
     const sourceYearRows = await queryAll(
       source,
-      "SELECT * FROM academicYears WHERE code IN (?, ?, ?) ORDER BY code",
+      `SELECT * FROM academicYears WHERE status = 'active' AND code IN (${enrollmentYears.map(() => "?").join(", ")}) ORDER BY code`,
       enrollmentYears,
     );
     if (sourceYearRows.length !== enrollmentYears.length) {
@@ -246,7 +246,7 @@ async function main() {
       source,
       target,
       "academicYears",
-      "SELECT * FROM academicYears WHERE code IN (?, ?, ?) ORDER BY code",
+      `SELECT * FROM academicYears WHERE status = 'active' AND code IN (${enrollmentYears.map(() => "?").join(", ")}) ORDER BY code`,
       enrollmentYears,
     );
     await copyRows(
@@ -323,7 +323,7 @@ async function main() {
 
     const academicYears = await queryAll(
       target,
-      "SELECT id, code FROM academicYears WHERE code IN (?, ?, ?) ORDER BY code",
+      `SELECT id, code FROM academicYears WHERE status = 'active' AND code IN (${enrollmentYears.map(() => "?").join(", ")}) ORDER BY code`,
       enrollmentYears,
     );
     const semesters = await queryAll(
@@ -333,7 +333,7 @@ async function main() {
        ORDER BY academicYearId, sequence`,
       academicYears.map((year) => year.id),
     );
-    if (semesters.length !== 6)
+    if (semesters.length !== enrollmentYears.length * 2)
       throw new Error("Expected two available teaching semesters per academic year.");
     const academicYearByCode = new Map(academicYears.map((year) => [year.code, year]));
     const semestersByYear = new Map();
@@ -515,8 +515,7 @@ async function main() {
 
     const cohortGroups = [
       { entryYear: 2025, yearCode: "2025-2026", count: 120 },
-      { entryYear: 2026, yearCode: "2026-2027", count: 55 },
-      { entryYear: 2027, yearCode: "2027-2028", count: 65 },
+      { entryYear: 2026, yearCode: "2026-2027", count: 120 },
     ];
     const programById = new Map(activePrograms.map((program, index) => [program.id, index]));
     for (const cohort of cohortGroups) {
@@ -698,12 +697,8 @@ async function main() {
       if (cohort === 2025) {
         enrolledYears.push({ code: "2025-2026", level: "1st Year" });
         if (cohortIndex <= 90) enrolledYears.push({ code: "2026-2027", level: "2nd Year" });
-        if (cohortIndex <= 50) enrolledYears.push({ code: "2027-2028", level: "3rd Year" });
       } else if (cohort === 2026) {
         enrolledYears.push({ code: "2026-2027", level: "1st Year" });
-        enrolledYears.push({ code: "2027-2028", level: "2nd Year" });
-      } else if (cohort === 2027) {
-        enrolledYears.push({ code: "2027-2028", level: "1st Year" });
       } else {
         continue;
       }
