@@ -909,6 +909,14 @@ function sanitizeVisibleSectionName(name) {
   return cleaned || null;
 }
 
+function sanitizeVisibleAcademicYearName(name) {
+  if (typeof name !== "string") return name;
+  return name
+    .replace(/\s*\[[^\]\r\n]*(?:SYNTHETIC|MOCK|DEMO|GENERATED)[^\]\r\n]*\]\s*/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function requireSelfOrRole(resourceParamName, ...allowedRoles) {
   const authenticate = requireRole("student", ...allowedRoles);
   return (req, res, next) => {
@@ -942,8 +950,7 @@ function studentWithAcademicContext(student, context, application = {}) {
   const storedYearLevel = student.yearLevel || null;
   const programName = application.program || context?.program || student.program;
   const studentYearLevel =
-    storedYearLevel &&
-    (!programName || isValidYearLevel(programName, storedYearLevel))
+    storedYearLevel && (!programName || isValidYearLevel(programName, storedYearLevel))
       ? storedYearLevel
       : null;
   return {
@@ -1284,7 +1291,7 @@ async function getStudentCurrentContext(studentUuid) {
      JOIN semesters sem ON sem.id = o.semesterId
      JOIN sections sec ON sec.id = o.sectionId
      JOIN programs p ON p.id = sec.programId
-     WHERE e.studentId = ? AND e.status = 'enrolled'
+     WHERE e.studentId = ? AND e.status IN ('enrolled', 'completed')
      ORDER BY a.code DESC, sem.sequence DESC, e.enrolledAt DESC, o.id DESC
      LIMIT 1`,
     [studentUuid],
@@ -1583,7 +1590,12 @@ app.get(
      ORDER BY a.code DESC, sem.sequence, sec.name, s.code`,
       params,
     );
-    res.json(paginateResults(rows, req.query.page, req.query.limit));
+    const publicRows = rows.map((row) => ({
+      ...row,
+      facultyName: sanitizeVisiblePersonName(row.facultyName),
+      sectionName: sanitizeVisibleSectionName(row.sectionName),
+    }));
+    res.json(paginateResults(publicRows, req.query.page, req.query.limit));
   },
 );
 
@@ -1675,11 +1687,9 @@ app.post("/api/subject-offerings", requireRole("admin", "registrar"), async (req
   // Validate existence
   const subject = await get(db, "SELECT id FROM subjects WHERE id = ?", [subjectId]);
   if (!subject) return res.status(404).json({ error: "Subject not found" });
-  const ay = await get(
-    db,
-    "SELECT id FROM academicYears WHERE id = ? AND status = 'active'",
-    [academicYearId],
-  );
+  const ay = await get(db, "SELECT id FROM academicYears WHERE id = ? AND status = 'active'", [
+    academicYearId,
+  ]);
   if (!ay) return res.status(400).json({ error: "Academic year is not active or does not exist" });
   const sem = await get(
     db,
@@ -3425,6 +3435,75 @@ app.get(
 );
 
 app.get(
+  "/api/academic-history/:studentId",
+  requireSelfOrRole("studentId", "admin", "registrar"),
+  async (req, res) => {
+    const requestedStudentId = String(req.params.studentId);
+    const student = await get(db, "SELECT * FROM students WHERE studentId = ?", [
+      requestedStudentId,
+    ]);
+    if (!student) return res.status(404).json({ error: "Student not found" });
+
+    const rows = await all(
+      db,
+      `SELECT e.*,
+              sub.id AS subjectId, sub.code AS subjectCode, sub.title AS subjectTitle, sub.units,
+              a.code AS academicYear, a.id AS academicYearId,
+              sem.name AS semester, sem.id AS semesterId,
+              sec.yearLevel, p.name AS programName, sec.name AS sectionName,
+              u.firstName || ' ' || u.lastName AS facultyName,
+              o.schedule, o.room,
+              g.grade, g.gradeStatus, g.gradePeriod, g.remarks,
+              g.syntheticMarker AS provenanceMarker
+       FROM enrollments e
+       JOIN subjectOfferings o ON o.id = e.subjectOfferingId
+       JOIN students s ON s.id = e.studentId
+       JOIN subjects sub ON sub.id = o.subjectId
+       JOIN academicYears a ON a.id = o.academicYearId AND a.status = 'active'
+       JOIN semesters sem ON sem.id = o.semesterId
+         AND sem.academicYearId = o.academicYearId AND sem.status = 'active'
+       JOIN sections sec ON sec.id = o.sectionId
+         AND sec.academicYearId = o.academicYearId AND sec.semesterId = o.semesterId
+       LEFT JOIN programs p ON p.id = sec.programId
+       LEFT JOIN faculty f ON f.id = o.facultyId
+       LEFT JOIN users u ON u.id = f.userId
+       LEFT JOIN (
+         SELECT studentId, subjectOfferingId, grade, remarks, syntheticMarker,
+                status AS gradeStatus, period AS gradePeriod,
+                ROW_NUMBER() OVER (
+                  PARTITION BY studentId, subjectOfferingId
+                  ORDER BY CASE status WHEN 'finalized' THEN 0 ELSE 1 END,
+                           CASE period WHEN 'final' THEN 0 WHEN 'overall' THEN 1 ELSE 2 END,
+                           submittedAt DESC
+                ) AS rn
+         FROM grades
+         WHERE (period = 'final' OR type = 'overall') AND status <> 'draft'
+       ) g ON g.studentId = e.studentId
+         AND g.subjectOfferingId = e.subjectOfferingId AND g.rn = 1
+       WHERE e.studentId = ? AND e.status <> 'dropped'
+       ORDER BY a.startDate, sem.sequence, sub.code, e.id`,
+      [student.id],
+    );
+
+    const name = [student.firstName, student.middleName, student.lastName, student.suffix]
+      .map(sanitizeVisiblePersonName)
+      .filter(Boolean)
+      .join(" ");
+    res.json({
+      student: {
+        studentId: student.studentId,
+        name: name || "Student",
+      },
+      enrollments: rows.map((row) => ({
+        ...row,
+        facultyName: sanitizeVisiblePersonName(row.facultyName),
+        sectionName: sanitizeVisibleSectionName(row.sectionName),
+      })),
+    });
+  },
+);
+
+app.get(
   "/api/cor/:studentId",
   requireSelfOrRole("studentId", "admin", "registrar"),
   async (req, res) => {
@@ -3444,8 +3523,7 @@ app.get(
       });
     }
 
-    const eligibleStatusCondition =
-      "(e.status = 'enrolled' OR e.status = 'completed')";
+    const eligibleStatusCondition = "(e.status = 'enrolled' OR e.status = 'completed')";
     const eligibleStatusParams = [];
     let context = await getStudentCurrentContext(student.id);
 
@@ -3512,26 +3590,21 @@ app.get(
          WHERE period = 'final' OR type = 'overall'
        ) g ON g.studentId = e.studentId AND g.subjectOfferingId = e.subjectOfferingId AND g.rn = 1
        WHERE e.studentId = ? AND ${eligibleStatusCondition}
-         AND o.academicYearId = ? AND o.semesterId = ? AND o.sectionId = ?
+         AND o.academicYearId = ? AND o.semesterId = ?
        ORDER BY sub.code, e.id`,
-      [
-        student.id,
-        ...eligibleStatusParams,
-        context.academicYearId,
-        context.semesterId,
-        context.sectionId,
-      ],
+      [student.id, ...eligibleStatusParams, context.academicYearId, context.semesterId],
     );
     const publicSubjects = subjects.map((subject) => {
-      const publicGrade = subject.grade === null || subject.grade === undefined
-        ? null
-        : withoutSyntheticGradeProvenance({
-            grade: subject.grade,
-            remarks: subject.remarks,
-            status: subject.gradeStatus,
-            period: subject.gradePeriod,
-            syntheticMarker: null,
-          });
+      const publicGrade =
+        subject.grade === null || subject.grade === undefined
+          ? null
+          : withoutSyntheticGradeProvenance({
+              grade: subject.grade,
+              remarks: subject.remarks,
+              status: subject.gradeStatus,
+              period: subject.gradePeriod,
+              syntheticMarker: null,
+            });
       return {
         ...subject,
         facultyName: sanitizeVisiblePersonName(subject.facultyName),
@@ -3861,7 +3934,9 @@ app.post("/api/grades", requireRole("admin", "faculty"), async (req, res) => {
   );
   if (!offering) return res.status(404).json({ error: "Offering not found" });
   if (offering.academicYearStatus !== "active" || offering.semesterStatus !== "active") {
-    return res.status(400).json({ error: "Grades cannot be recorded for an inactive academic period" });
+    return res
+      .status(400)
+      .json({ error: "Grades cannot be recorded for an inactive academic period" });
   }
 
   // Faculty can only grade their own offerings
@@ -4656,9 +4731,7 @@ app.get(
     );
     if (!request) return res.status(404).json({ error: "Request not found" });
     if (req.userContext.role === "student") {
-      let student = await get(db, "SELECT * FROM students WHERE id = ?", [
-        req.userContext.userId,
-      ]);
+      let student = await get(db, "SELECT * FROM students WHERE id = ?", [req.userContext.userId]);
       if (!student)
         student = await get(db, "SELECT * FROM students WHERE userId = ?", [
           req.userContext.userId,
@@ -4700,7 +4773,9 @@ app.get(
     if (req.userContext.role === "student") {
       let student = await get(db, "SELECT * FROM students WHERE id = ?", [req.userContext.userId]);
       if (!student) {
-        student = await get(db, "SELECT * FROM students WHERE userId = ?", [req.userContext.userId]);
+        student = await get(db, "SELECT * FROM students WHERE userId = ?", [
+          req.userContext.userId,
+        ]);
       }
       if (!student || request.studentId !== student.id) {
         return res.status(403).json({ error: "Forbidden" });
@@ -4735,15 +4810,7 @@ app.put("/api/student-requests/:id/status", requireRole("admin", "registrar"), a
       `UPDATE studentRequests
          SET status = ?, remarks = ?, updatedAt = ?, reviewedAt = ?, reviewedBy = ?
          WHERE id = ? AND status = ? AND status NOT IN ('approved', 'rejected')`,
-      [
-        status,
-        savedRemarks,
-        now,
-        now,
-        req.userContext.userId,
-        req.params.id,
-        request.status,
-      ],
+      [status, savedRemarks, now, now, req.userContext.userId, req.params.id, request.status],
     );
     if (updated.changes !== 1) {
       reviewConflict = true;
@@ -4754,14 +4821,7 @@ app.put("/api/student-requests/:id/status", requireRole("admin", "registrar"), a
       `INSERT INTO studentRequestHistory
          (id, requestId, status, remarks, changedBy, changedAt)
          VALUES (?, ?, ?, ?, ?, ?)`,
-      [
-        crypto.randomUUID(),
-        req.params.id,
-        status,
-        savedRemarks,
-        req.userContext.userId,
-        now,
-      ],
+      [crypto.randomUUID(), req.params.id, status, savedRemarks, req.userContext.userId, now],
     );
     if (status === "approved" || status === "rejected") {
       const student = await get(db, "SELECT userId, studentId FROM students WHERE id = ?", [
@@ -5218,11 +5278,9 @@ app.post(
     const programId = resolveProgramIdForStudent(current.program, programs);
     if (!programId) return res.status(400).json({ error: "Program not found" });
 
-    const ay = await get(
-      db,
-      "SELECT id FROM academicYears WHERE code = ? AND status = 'active'",
-      [target.academicYear],
-    );
+    const ay = await get(db, "SELECT id FROM academicYears WHERE code = ? AND status = 'active'", [
+      target.academicYear,
+    ]);
     if (!ay) return res.status(400).json({ error: "Academic year not found" });
 
     const semesterSequence = getSemesterSequence(target.semester);
@@ -5504,7 +5562,7 @@ app.get("/api/users", requireRole("admin", "registrar"), async (req, res) => {
        JOIN semesters sem ON sem.id = o.semesterId
        LEFT JOIN sections sec ON sec.id = o.sectionId
        LEFT JOIN programs p ON p.id = sec.programId
-       WHERE e.status = 'enrolled'
+       WHERE e.status IN ('enrolled', 'completed')
          AND ay.id = ?
          AND sem.id = ?
      )
@@ -5848,7 +5906,8 @@ app.get(
 );
 
 app.post("/api/announcements", requireRole("admin"), async (req, res) => {
-  const { title, body, category, audience, subjectId, authorName, authorRole, status, publishAt } = req.body;
+  const { title, body, category, audience, subjectId, authorName, authorRole, status, publishAt } =
+    req.body;
   if (!title || !body) {
     return res.status(400).json({ error: "title and body are required" });
   }
@@ -5977,7 +6036,9 @@ app.put("/api/settings", requireRole("admin"), async (req, res) => {
     const academicYearCode = String(settings.academicYear || "").trim();
     const semesterName = String(settings.semester || "").trim();
     if (!academicYearCode || !semesterName) {
-      return res.status(400).json({ error: "Academic year and semester must be selected together" });
+      return res
+        .status(400)
+        .json({ error: "Academic year and semester must be selected together" });
     }
     const academicYear = await get(
       db,
@@ -5995,7 +6056,9 @@ app.put("/api/settings", requireRole("admin"), async (req, res) => {
       [academicYear.id, semesterName, semesterName, `${semesterName}%`],
     );
     if (!semester) {
-      return res.status(400).json({ error: "Semester is not active for the selected academic year" });
+      return res
+        .status(400)
+        .json({ error: "Semester is not active for the selected academic year" });
     }
   }
   for (const [key, value] of Object.entries(settings)) {
@@ -6054,7 +6117,10 @@ app.get("/api/meta/academic-structure", async (_req, res) => {
   );
   const currentContext = await getCurrentAcademicContext();
   res.json({
-    years,
+    years: years.map((year) => ({
+      ...year,
+      name: sanitizeVisibleAcademicYearName(year.name),
+    })),
     yearLevels: ["1st Year", "2nd Year", "3rd Year", "4th Year"],
     semesters,
     programs,
@@ -6094,20 +6160,25 @@ const CURRENT_TERM_ENROLLMENT_CTE = `current_enrollment AS (
     FROM enrollments e
     JOIN subjectOfferings o ON o.id = e.subjectOfferingId
     LEFT JOIN sections sec ON sec.id = o.sectionId
-    WHERE e.status = 'enrolled'
+    WHERE e.status IN ('enrolled', 'completed')
       AND o.academicYearId = ?
       AND o.semesterId = ?
   )
   WHERE rowNumber = 1
 )`;
 
-async function getCoreDashboardCounts() {
+async function getCoreDashboardCounts(currentContext) {
+  const context = currentContext || (await getCurrentAcademicContext());
   const counts = await get(
     db,
     `SELECT
-       (SELECT COUNT(DISTINCT s.id)
-        FROM students s JOIN users u ON u.id = s.userId
-        WHERE ${ELIGIBLE_STUDENT_WHERE}) AS totalStudents,
+       (SELECT COUNT(DISTINCT e.studentId)
+        FROM enrollments e
+        JOIN subjectOfferings o ON o.id = e.subjectOfferingId
+        JOIN academicYears ay ON ay.id = o.academicYearId
+        JOIN semesters sem ON sem.id = o.semesterId
+        WHERE e.status IN ('enrolled', 'completed')
+          AND ay.id = ?) AS totalStudents,
        (SELECT COUNT(DISTINCT u.id)
         FROM users u
         WHERE u.role = 'faculty' AND u.status = 'active') AS activeFaculty,
@@ -6116,7 +6187,9 @@ async function getCoreDashboardCounts() {
         WHERE u.role = 'registrar' AND u.status = 'active') AS activeRegistrars,
        (SELECT COUNT(DISTINCT o.id)
         FROM subjectOfferings o
-        WHERE o.status = 'active') AS activeOfferings`,
+        JOIN academicYears ay ON ay.id = o.academicYearId
+        WHERE o.status = 'active' AND ay.id = ?) AS activeOfferings`,
+    [context?.academicYear.id, context?.academicYear.id],
   );
 
   return {
@@ -6127,90 +6200,70 @@ async function getCoreDashboardCounts() {
   };
 }
 
-async function getStudentsByProgram() {
-  const placeholders = ANALYTICS_PROGRAM_NAMES.map(() => "(?)").join(", ");
-  const excludedProgramPlaceholders = ANALYTICS_PROGRAM_NAMES.map(() => "?").join(", ");
+async function getStudentsByProgram(currentContext) {
   return all(
     db,
-    `WITH eligible_students AS (
-       SELECT DISTINCT s.id
-       FROM students s
-       JOIN users u ON u.id = s.userId
-       WHERE ${ELIGIBLE_STUDENT_WHERE}
+    `WITH ranked_enrollment AS (
+       SELECT e.studentId, sec.programId,
+              ROW_NUMBER() OVER (
+                PARTITION BY ay.code, e.studentId
+                ORDER BY sem.sequence DESC, e.enrolledAt DESC, e.id DESC
+              ) AS rankNumber
+       FROM enrollments e
+       JOIN subjectOfferings o ON o.id = e.subjectOfferingId
+       JOIN academicYears ay ON ay.id = o.academicYearId
+       JOIN semesters sem ON sem.id = o.semesterId
+       JOIN sections sec ON sec.id = o.sectionId
+       WHERE e.status IN ('enrolled', 'completed')
+         AND ay.id = ?
      ),
-     latest_student_program AS (
+     canonical_enrollment AS (
        SELECT studentId, programId
-       FROM (
-         SELECT
-           e.studentId,
-           sec.programId,
-           ROW_NUMBER() OVER (
-             PARTITION BY e.studentId
-             ORDER BY ay.code DESC, sem.sequence DESC, e.enrolledAt DESC, o.id DESC
-           ) AS rowNumber
-         FROM enrollments e
-         JOIN subjectOfferings o ON o.id = e.subjectOfferingId
-         JOIN academicYears ay ON ay.id = o.academicYearId
-         JOIN semesters sem ON sem.id = o.semesterId
-         LEFT JOIN sections sec ON sec.id = o.sectionId
-         WHERE e.status = 'enrolled'
-       )
-       WHERE rowNumber = 1
-     ),
-     student_program AS (
-       SELECT
-         es.id AS studentId,
-         COALESCE(latest.programId, application.programId) AS programId
-       FROM eligible_students es
-       LEFT JOIN latest_student_program latest ON latest.studentId = es.id
-       LEFT JOIN studentRegistrationApplications application ON application.studentId = es.id
-     ),
-     known_programs(name) AS (VALUES ${placeholders})
-     SELECT kp.name AS program, COUNT(DISTINCT es.id) AS count
-     FROM known_programs kp
-     LEFT JOIN programs p ON p.name = kp.name
-     LEFT JOIN student_program sp ON sp.programId = p.id
-     LEFT JOIN eligible_students es ON es.id = sp.studentId
-     GROUP BY kp.name
-     UNION ALL
-     SELECT 'Unassigned' AS program, COUNT(DISTINCT es.id) AS count
-     FROM eligible_students es
-     LEFT JOIN student_program sp ON sp.studentId = es.id
-     LEFT JOIN programs p ON p.id = sp.programId
-     WHERE p.id IS NULL OR p.name NOT IN (${excludedProgramPlaceholders})
-     ORDER BY program`,
-    [...ANALYTICS_PROGRAM_NAMES, ...ANALYTICS_PROGRAM_NAMES],
+       FROM ranked_enrollment
+       WHERE rankNumber = 1
+     )
+     SELECT p.name AS program, COUNT(DISTINCT canonical.studentId) AS count
+     FROM programs p
+     LEFT JOIN canonical_enrollment canonical ON canonical.programId = p.id
+     WHERE p.status = 'active'
+     GROUP BY p.id, p.name
+     ORDER BY p.name`,
+    [currentContext.academicYear.id],
   );
 }
 
 async function getStudentsByYearLevel(currentContext) {
   return all(
     db,
-    `WITH eligible_students AS (
-       SELECT DISTINCT s.id, s.status
-       FROM students s
-       JOIN users u ON u.id = s.userId
-       WHERE ${ELIGIBLE_STUDENT_WHERE}
+    `WITH ranked_enrollment AS (
+       SELECT e.studentId, sec.yearLevel,
+              ROW_NUMBER() OVER (
+                PARTITION BY ay.code, e.studentId
+                ORDER BY sem.sequence DESC, e.enrolledAt DESC, e.id DESC
+              ) AS rankNumber
+       FROM enrollments e
+       JOIN subjectOfferings o ON o.id = e.subjectOfferingId
+       JOIN academicYears ay ON ay.id = o.academicYearId
+       JOIN semesters sem ON sem.id = o.semesterId
+       JOIN sections sec ON sec.id = o.sectionId
+       WHERE e.status IN ('enrolled', 'completed')
+         AND ay.id = ?
      ),
-     ${CURRENT_TERM_ENROLLMENT_CTE},
-     student_year_level AS (
-       SELECT
-         es.id,
-         CASE WHEN enrollment.yearLevel IN ('1st Year', '2nd Year', '3rd Year', '4th Year')
-           THEN enrollment.yearLevel ELSE 'Unassigned' END AS yearLevel
-       FROM eligible_students es
-       JOIN current_enrollment enrollment ON enrollment.studentId = es.id
+     canonical_enrollment AS (
+       SELECT studentId, yearLevel
+       FROM ranked_enrollment
+       WHERE rankNumber = 1
      ),
      year_level_groups(yearLevel, sortOrder) AS (
        VALUES ('1st Year', 1), ('2nd Year', 2), ('3rd Year', 3),
               ('4th Year', 4), ('Unassigned', 5)
      )
-     SELECT groups.yearLevel, COUNT(DISTINCT student.id) AS count
+     SELECT groups.yearLevel, COUNT(DISTINCT canonical.studentId) AS count
      FROM year_level_groups groups
-     LEFT JOIN student_year_level student ON student.yearLevel = groups.yearLevel
+     LEFT JOIN canonical_enrollment canonical ON canonical.yearLevel = groups.yearLevel
      GROUP BY groups.yearLevel, groups.sortOrder
      ORDER BY groups.sortOrder`,
-    [currentContext.academicYear.id, currentContext.semester.id],
+    [currentContext.academicYear.id],
   );
 }
 
@@ -6298,8 +6351,7 @@ app.get(
     const studentId = req.query.studentId ? String(req.query.studentId) : null;
     const gradeStatus = req.query.status ? String(req.query.status).toLowerCase() : null;
     const search = req.query.search ? String(req.query.search).trim().toLowerCase() : "";
-    const includeAllPeriods =
-      req.query.academicYearId === "all" || req.query.semesterId === "all";
+    const includeAllPeriods = req.query.academicYearId === "all" || req.query.semesterId === "all";
     if (academicYearId === "all") academicYearId = null;
     if (semesterId === "all") semesterId = null;
     if (!includeAllPeriods && !academicYearId && !semesterId) {
@@ -6362,7 +6414,9 @@ app.get(
       params.push(studentId, studentId);
     }
     if (search) {
-      filters.push("(LOWER(s.studentId) LIKE ? OR LOWER(s.firstName) LIKE ? OR LOWER(s.lastName) LIKE ? OR LOWER(sub.code) LIKE ? OR LOWER(sub.title) LIKE ?)");
+      filters.push(
+        "(LOWER(s.studentId) LIKE ? OR LOWER(s.firstName) LIKE ? OR LOWER(s.lastName) LIKE ? OR LOWER(sub.code) LIKE ? OR LOWER(sub.title) LIKE ?)",
+      );
       const term = `%${search}%`;
       params.push(term, term, term, term, term);
     }
@@ -6406,7 +6460,8 @@ app.get(
     );
 
     const normalized = records.map((record) => {
-      const numeric = record.grade === null || record.grade === undefined ? null : Number(record.grade);
+      const numeric =
+        record.grade === null || record.grade === undefined ? null : Number(record.grade);
       const prelimGrade = record.prelimGrade == null ? null : Number(record.prelimGrade);
       const midtermGrade = record.midtermGrade == null ? null : Number(record.midtermGrade);
       const finalGrade = record.finalGrade == null ? null : Number(record.finalGrade);
@@ -6440,17 +6495,28 @@ app.get(
                   : "No Grade Recorded",
       };
     });
-    const filtered =
-      gradeStatus
-        ? normalized.filter((record) => record.status === gradeStatus)
-        : normalized;
+    const filtered = gradeStatus
+      ? normalized.filter((record) => record.status === gradeStatus)
+      : normalized;
     const failingRecords = normalized.filter((record) => record.status === "failed");
     const summary = {
       failingStudents: new Set(failingRecords.map((record) => record.studentUuid)).size,
       failingSubjectRecords: failingRecords.length,
-      incompleteStudents: new Set(normalized.filter((record) => record.status === "incomplete").map((record) => record.studentUuid)).size,
-      pendingStudents: new Set(normalized.filter((record) => record.status === "pending").map((record) => record.studentUuid)).size,
-      noGradeStudents: new Set(normalized.filter((record) => record.status === "no_grade").map((record) => record.studentUuid)).size,
+      incompleteStudents: new Set(
+        normalized
+          .filter((record) => record.status === "incomplete")
+          .map((record) => record.studentUuid),
+      ).size,
+      pendingStudents: new Set(
+        normalized
+          .filter((record) => record.status === "pending")
+          .map((record) => record.studentUuid),
+      ).size,
+      noGradeStudents: new Set(
+        normalized
+          .filter((record) => record.status === "no_grade")
+          .map((record) => record.studentUuid),
+      ).size,
     };
 
     res.json({ summary, records: filtered });
@@ -6493,16 +6559,11 @@ app.get("/api/dashboard/registrar", requireRole("admin", "registrar"), async (re
      WHERE e.status IN ('enrolled', 'completed')
        AND o.academicYearId = ?
        AND o.semesterId = ?`,
-    [
-      dashboardAcademicContext?.academicYear?.id,
-      dashboardAcademicContext?.semester?.id,
-    ],
+    [dashboardAcademicContext?.academicYear?.id, dashboardAcademicContext?.semester?.id],
   );
   const failingRecords = academicPerformance.filter(
     (record) =>
-      record.gradeStatus === "finalized" &&
-      record.grade !== null &&
-      Number(record.grade) < 75,
+      record.gradeStatus === "finalized" && record.grade !== null && Number(record.grade) < 75,
   );
   const failingStudents = new Set(failingRecords.map((record) => record.studentUuid)).size;
   const failingSubjectRecords = failingRecords.length;
@@ -6674,7 +6735,7 @@ app.get("/api/dashboard/analytics", requireJwtRole("admin"), async (_req, res) =
     studentEnrollmentSummary,
   ] = await Promise.all([
     getCoreDashboardCounts(),
-    getStudentsByProgram(),
+    getStudentsByProgram(currentContext),
     getStudentsByYearLevel(currentContext),
     getApprovedStudentsNotEnrolledByYearLevel(currentContext),
     getStudentEnrollmentSummary(currentContext),
@@ -6786,18 +6847,9 @@ app.get("/api/reports/enrollment", requireJwtRole("admin", "registrar"), async (
     if (!program) return res.status(400).json({ error: "Program not found." });
   }
 
-  const conditions = [
-    "e.status IN ('enrolled', 'dropped', 'completed')",
-    "s.status IN ('approved', 'active')",
-    "u.role = 'student'",
-    "u.status = 'active'",
-    "p.status = 'active'",
-  ];
+  const conditions = [status === "all" ? "e.status IN ('enrolled', 'completed')" : "e.status = ?"];
   const params = [];
-  if (status !== "all") {
-    conditions.push("e.status = ?");
-    params.push(status);
-  }
+  if (status !== "all") params.push(status);
   if (academicYear) {
     conditions.push("o.academicYearId = ?");
     params.push(academicYear.id);
@@ -6812,8 +6864,6 @@ app.get("/api/reports/enrollment", requireJwtRole("admin", "registrar"), async (
   }
 
   const filteredEnrollmentFrom = `FROM enrollments e
-    JOIN students s ON s.id = e.studentId
-    JOIN users u ON u.id = s.userId
     JOIN subjectOfferings o ON o.id = e.subjectOfferingId
     JOIN academicYears ay ON ay.id = o.academicYearId
     JOIN semesters sem ON sem.id = o.semesterId
@@ -6830,14 +6880,22 @@ app.get("/api/reports/enrollment", requireJwtRole("admin", "registrar"), async (
     ),
     all(
       db,
-      `SELECT p.name AS label,
-              COUNT(DISTINCT scoped.studentId) AS count
-       FROM programs p
-       LEFT JOIN (
-         SELECT p.id AS programId, e.studentId
+      `WITH ranked_enrollment AS (
+         SELECT e.studentId, sec.programId,
+                ROW_NUMBER() OVER (
+                  PARTITION BY ay.code, e.studentId
+                  ORDER BY sem.sequence DESC, e.enrolledAt DESC, e.id DESC
+                ) AS rankNumber
          ${filteredEnrollmentFrom}
-         GROUP BY p.id, e.studentId
-       ) scoped ON scoped.programId = p.id
+       ),
+       canonical_enrollment AS (
+         SELECT studentId, programId
+         FROM ranked_enrollment
+         WHERE rankNumber = 1
+       )
+       SELECT p.name AS label, COUNT(DISTINCT canonical.studentId) AS count
+       FROM programs p
+       LEFT JOIN canonical_enrollment canonical ON canonical.programId = p.id
        WHERE p.status = 'active'${program ? " AND p.id = ?" : ""}
        GROUP BY p.id, p.name
        ORDER BY p.name`,
@@ -6845,10 +6903,23 @@ app.get("/api/reports/enrollment", requireJwtRole("admin", "registrar"), async (
     ),
     all(
       db,
-      `SELECT COALESCE(sec.yearLevel, 'Unknown') AS label,
-              COUNT(DISTINCT e.studentId) AS count
-       ${filteredEnrollmentFrom}
-       GROUP BY COALESCE(sec.yearLevel, 'Unknown')
+      `WITH ranked_enrollment AS (
+         SELECT e.studentId, sec.yearLevel,
+                ROW_NUMBER() OVER (
+                  PARTITION BY ay.code, e.studentId
+                  ORDER BY sem.sequence DESC, e.enrolledAt DESC, e.id DESC
+                ) AS rankNumber
+         ${filteredEnrollmentFrom}
+       ),
+       canonical_enrollment AS (
+         SELECT studentId, yearLevel
+         FROM ranked_enrollment
+         WHERE rankNumber = 1
+       )
+       SELECT COALESCE(yearLevel, 'Unknown') AS label,
+              COUNT(DISTINCT studentId) AS count
+       FROM canonical_enrollment
+       GROUP BY yearLevel
        ORDER BY label`,
       params,
     ),

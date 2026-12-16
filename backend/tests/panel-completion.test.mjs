@@ -54,8 +54,8 @@ test("panel academic populations and 2026-2027 empty state are exact", async () 
     const byCode = Object.fromEntries(
       counts.map((row) => [row.code, Number(row.distinctStudents || 0)]),
     );
-    assert.equal(byCode["2024-2025"], 120);
-    assert.equal(byCode["2025-2026"], 170);
+    assert.equal(byCode["2024-2025"], 100);
+    assert.equal(byCode["2025-2026"], 150);
     assert.equal(byCode["2026-2027"], 0);
 
     const announcementColumns = await all(db, "PRAGMA table_info(announcements)");

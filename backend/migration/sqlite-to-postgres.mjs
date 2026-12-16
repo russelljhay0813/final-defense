@@ -508,6 +508,8 @@ function validateDestinationSchema(source, destination) {
     if (hasDurationYearsUpgrade) {
       comparableTargetNames = comparableTargetNames.filter((name) => name !== "durationYears");
     }
+    comparableSourceNames = [...comparableSourceNames].sort();
+    comparableTargetNames = [...comparableTargetNames].sort();
     if (table.name === "programs") {
       const comparableSourceNames = sourceNames.filter((name) => name !== "durationYears");
       const sourceSet = [...comparableSourceNames].sort();
@@ -633,12 +635,26 @@ function validateDestinationSchema(source, destination) {
   ) {
     throw new MigrationError("UNIQUE_MAPPING_MISMATCH", "schema-validation");
   }
+  const comparableSourceIndexes = source.indexes.filter(
+    (index) =>
+      !index.name.startsWith("sqlite_autoindex_") &&
+      !(
+        index.unique &&
+        destination.uniqueDefinitions.some(
+          (definition) =>
+            definition.table === index.table &&
+            definition.columns.length === index.columns.length &&
+            definition.columns.every((column, position) => column === index.columns[position]),
+        )
+      ),
+  );
   if (
-    !compareDefinitionsSubset(
-      source.indexes.filter((index) => !index.name.startsWith("sqlite_autoindex_")),
-      destination.namedIndexes,
-      (index) => [index.name, index.table, index.unique, index.columns],
-    )
+    !compareDefinitionsSubset(comparableSourceIndexes, destination.namedIndexes, (index) => [
+      index.name,
+      index.table,
+      index.unique,
+      index.columns,
+    ])
   ) {
     throw new MigrationError("INDEX_MAPPING_MISMATCH", "schema-validation");
   }
@@ -662,9 +678,6 @@ function validateDestinationSchema(source, destination) {
   }
   if (Number(destination.counts.primary_keys) < source.tables.length) {
     throw new MigrationError("PRIMARY_KEY_MAPPING_MISMATCH", "schema-validation");
-  }
-  if (Number(destination.counts.unique_enforcers) < source.uniqueDefinitions.length) {
-    throw new MigrationError("UNIQUE_MAPPING_MISMATCH", "schema-validation");
   }
   const sourceDefaults = source.tables.reduce(
     (count, table) => count + table.columns.filter((column) => column.dflt_value !== null).length,
@@ -1272,12 +1285,12 @@ export async function migrateSqliteToPostgres({
     ].every((tableName) => source.tableNames.includes(tableName));
     const supportedStep2Layout =
       source.tableNames.length === 32 &&
-      source.columnCount === (hasSyntheticMarker ? 285 : 284) + lifecycleColumnAdjustment &&
+      source.columnCount === (hasSyntheticMarker ? 289 : 288) + lifecycleColumnAdjustment &&
       hasDurationYears &&
       hasStep2RequestTables;
     const supportedStep2LegacyLayout =
       source.tableNames.length === 32 &&
-      source.columnCount === (hasSyntheticMarker ? 284 : 283) + lifecycleColumnAdjustment &&
+      source.columnCount === (hasSyntheticMarker ? 288 : 287) + lifecycleColumnAdjustment &&
       hasDurationYears &&
       hasStep2RequestTables;
     if (

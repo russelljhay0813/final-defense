@@ -102,7 +102,7 @@ function FacultyClassList() {
 
   const getStudentGrade = (studentId: string) => {
     const studentGrade = grades.find((g) => g.studentId === studentId && g.type === "overall");
-    return studentGrade ? studentGrade.grade.toFixed(2) : "—";
+    return studentGrade?.grade == null ? "—" : studentGrade.grade.toFixed(2);
   };
 
   const filteredStudents = useMemo(() => {

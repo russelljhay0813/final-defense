@@ -146,7 +146,7 @@ function StudentGrades() {
                             {enrollment.subjectTitle || "—"}
                           </td>
                           <td className="px-4 py-3 text-center">
-                            {grade ? grade.grade.toFixed(2) : "--"}
+                            {grade?.grade != null ? grade.grade.toFixed(2) : "--"}
                           </td>
                           <td className="px-4 py-3 text-center">--</td>
                           <td className="px-4 py-3 text-center">

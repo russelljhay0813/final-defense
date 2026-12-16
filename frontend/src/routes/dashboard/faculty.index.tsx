@@ -25,7 +25,7 @@ type RecentGrade = {
   studentName: string;
   subjectCode: string;
   subjectTitle: string;
-  grade: number;
+  grade: number | null;
   period?: string;
   createdAt: number;
 };
@@ -236,7 +236,8 @@ function FacultyDashboard() {
     if (facultyOfferings.length > 0) loadTodayAttendance();
   }, [facultyOfferings, today]);
 
-  const getGradeStatus = (grade: number) => {
+  const getGradeStatus = (grade: number | null) => {
+    if (grade == null) return { label: "Missing", color: "text-muted-foreground" };
     if (grade <= 1.25) return { label: "Excellent", color: "text-green-600" };
     if (grade <= 1.75) return { label: "Very Good", color: "text-blue-600" };
     if (grade <= 2.25) return { label: "Good", color: "text-cyan-600" };
@@ -409,7 +410,7 @@ function FacultyDashboard() {
                     <span className="text-muted-foreground"> - {g.studentName}</span>
                   </div>
                   <span className={`font-medium ${getGradeStatus(g.grade).color}`}>
-                    {g.grade.toFixed(2)} ({g.period})
+                    {g.grade == null ? "Missing" : g.grade.toFixed(2)} ({g.period || "overall"})
                   </span>
                 </div>
               ))}

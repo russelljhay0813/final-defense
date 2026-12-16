@@ -17,12 +17,12 @@ test("semester labels resolve across database and curriculum naming conventions"
 test("re-enrollment advances from the database's First Semester label within the same year", () => {
   assert.deepEqual(
     inferReenrollmentTarget({
-      academicYear: "2026-2027",
+      academicYear: "2025-2026",
       yearLevel: "2nd Year",
       semester: "First Semester",
     }),
     {
-      academicYear: "2026-2027",
+      academicYear: "2025-2026",
       yearLevel: "2nd Year",
       semester: "2nd Semester",
     },
@@ -32,12 +32,12 @@ test("re-enrollment advances from the database's First Semester label within the
 test("re-enrollment advances the year level after the second semester", () => {
   assert.deepEqual(
     inferReenrollmentTarget({
-      academicYear: "2026-2027",
+      academicYear: "2025-2026",
       yearLevel: "2nd Year",
       semester: "Second Semester",
     }),
     {
-      academicYear: "2027-2028",
+      academicYear: "2026-2027",
       yearLevel: "3rd Year",
       semester: "1st Semester",
     },

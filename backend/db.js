@@ -1256,7 +1256,7 @@ export async function initDb(db) {
                 .slice(0, 2) || "1";
             const semesterToken = String(semester.sequence || "1").padStart(2, "0");
             const academicToken =
-              String(academicYear.code || "2026-2027")
+              String(academicYear.code || "2025-2026")
                 .replace(/[^0-9]/g, "")
                 .slice(-2) || "26";
             const sectionCode = `SEC-${programHash}-${yearToken}-${semesterToken}-${academicToken}`;
@@ -1324,16 +1324,16 @@ export async function initDb(db) {
   if (!existingAY) {
     const years = [
       {
+        code: "2024-2025",
+        name: "Academic Year 2024-2025",
+        start: "2024-06-01",
+        end: "2025-03-31",
+      },
+      {
         code: "2025-2026",
         name: "Academic Year 2025-2026",
         start: "2025-06-01",
         end: "2026-03-31",
-      },
-      {
-        code: "2026-2027",
-        name: "Academic Year 2026-2027",
-        start: "2026-06-01",
-        end: "2027-03-31",
       },
     ];
     const now = Date.now();
@@ -3333,7 +3333,7 @@ export async function initDb(db) {
     const now = Date.now();
     const defaults = [
       { key: "schoolName", value: "Philtech Institute Of Arts And Technology", type: "string" },
-      { key: "academicYear", value: "2026-2027", type: "string" },
+      { key: "academicYear", value: "2025-2026", type: "string" },
       { key: "semester", value: "1st Semester", type: "string" },
       { key: "enrollmentOpen", value: "true", type: "boolean" },
       { key: "emailNotifications", value: "true", type: "boolean" },

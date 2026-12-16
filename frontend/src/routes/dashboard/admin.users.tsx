@@ -97,6 +97,7 @@ function UsersPage() {
           user.username,
           user.userId,
           user.studentId,
+          [user.firstName, user.middleName, user.lastName].filter(Boolean).join(" "),
         ]
           .filter(Boolean)
           .some((value) => value?.toLowerCase().includes(query));

@@ -1155,18 +1155,100 @@ test("sensitive role and resource boundaries reject unauthorized access without 
 
 test("inactive academic periods reject new grade and attendance entries", async () => {
   const db = openTestDatabase();
+  const fixtureContext = await dbGet(
+    db,
+    `SELECT ay.id AS academicYearId, sem.id AS semesterId,
+            p.id AS programId, sub.id AS subjectId
+     FROM academicYears ay
+     JOIN semesters sem ON sem.academicYearId = ay.id
+     JOIN programs p ON p.status = 'active'
+     JOIN subjects sub ON 1 = 1
+     WHERE ay.code = '2024-2025' AND ay.status = 'active'
+       AND sem.sequence = 1 AND sem.status = 'active'
+     ORDER BY p.name, sub.code LIMIT 1`,
+  );
+  assert.ok(fixtureContext);
+  const fixtureStudentId = "security-inactive-period-student";
+  const fixtureUserId = "security-inactive-period-user";
+  const fixtureOfferingId = "security-inactive-period-offering";
+  await dbRun(
+    db,
+    `INSERT INTO users
+       (id, userId, username, email, password, firstName, lastName, role, status, createdAt)
+     VALUES (?, ?, ?, ?, 'fixture-password-hash', 'Inactive', 'Period', 'student', 'active', ?)`,
+    [
+      fixtureUserId,
+      "SECURITY-INACTIVE-PERIOD",
+      "security-inactive-period@example.test",
+      "security-inactive-period@example.test",
+      Date.now(),
+    ],
+  );
+  await dbRun(
+    db,
+    `INSERT INTO students
+       (id, studentId, userId, firstName, lastName, email, password,
+        educationLevel, status, submittedAt)
+     VALUES (?, ?, ?, 'Inactive', 'Period', ?, 'fixture-password-hash',
+             'College', 'approved', ?)`,
+    [
+      fixtureStudentId,
+      "SECURITY-INACTIVE-PERIOD",
+      fixtureUserId,
+      "security-inactive-period@example.test",
+      Date.now(),
+    ],
+  );
+  const fixtureSectionId = "security-inactive-period-section";
+  await dbRun(
+    db,
+    `INSERT INTO sections
+       (id, code, name, programId, yearLevel, semesterId, academicYearId, status, createdAt)
+     VALUES (?, ?, ?, ?, '1st Year', ?, ?, 'active', ?)`,
+    [
+      fixtureSectionId,
+      "SECURITY-INACTIVE-PERIOD",
+      "Security Inactive Period",
+      fixtureContext.programId,
+      fixtureContext.semesterId,
+      fixtureContext.academicYearId,
+      Date.now(),
+    ],
+  );
+  await dbRun(
+    db,
+    `INSERT INTO subjectOfferings
+       (id, subjectId, academicYearId, semesterId, sectionId, status, createdAt)
+     VALUES (?, ?, ?, ?, ?, 'active', ?)`,
+    [
+      fixtureOfferingId,
+      fixtureContext.subjectId,
+      fixtureContext.academicYearId,
+      fixtureContext.semesterId,
+      fixtureSectionId,
+      Date.now(),
+    ],
+  );
+  await dbRun(
+    db,
+    `INSERT INTO enrollments (id, studentId, subjectOfferingId, status, enrolledAt)
+     VALUES (?, ?, ?, 'enrolled', ?)`,
+    ["security-inactive-period-enrollment", fixtureStudentId, fixtureOfferingId, Date.now()],
+  );
   const fixture = await dbGet(
     db,
     `SELECT s.studentId, o.id AS offeringId
      FROM subjectOfferings o
-     JOIN academicYears ay ON ay.id = o.academicYearId AND ay.code = '2025-2026' AND ay.status = 'active'
+     JOIN academicYears ay ON ay.id = o.academicYearId AND ay.code = '2024-2025' AND ay.status = 'active'
      JOIN semesters sem ON sem.id = o.semesterId AND sem.status = 'active'
      JOIN enrollments e ON e.subjectOfferingId = o.id AND e.status = 'enrolled'
      JOIN students s ON s.id = e.studentId
+     WHERE o.id = ?
      LIMIT 1`,
+    [fixtureOfferingId],
   );
   assert.ok(fixture, "isolated database must contain an enrollment for an allowed test period");
-  await dbRun(db, "UPDATE academicYears SET status = 'inactive' WHERE code = '2025-2026'");
+  await dbRun(db, "UPDATE academicYears SET status = 'inactive' WHERE code = '2024-2025'");
   await dbRun(
     db,
     "UPDATE semesters SET status = 'inactive' WHERE id = (SELECT semesterId FROM subjectOfferings WHERE id = ?)",

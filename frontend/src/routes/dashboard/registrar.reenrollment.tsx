@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
-import { Search, ArrowRight } from "lucide-react";
+import { Search, ArrowRight, ChevronLeft, ChevronRight } from "lucide-react";
 import {
   fetchEligibleReenrollments,
   reenrollStudent,
@@ -26,6 +26,8 @@ function RegistrarReenrollment() {
   const [bulkResult, setBulkResult] = useState<Awaited<
     ReturnType<typeof bulkReenrollStudents>
   > | null>(null);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
 
   const loadEligible = async () => {
     try {
@@ -62,6 +64,7 @@ function RegistrarReenrollment() {
   useEffect(() => {
     setSelectedIds(new Set());
     setBulkResult(null);
+    setPage(1);
   }, [search]);
 
   const filteredEligible = eligible.filter((s) => {
@@ -72,7 +75,10 @@ function RegistrarReenrollment() {
       (s.program && s.program.toLowerCase().includes(q))
     );
   });
-  const visibleIds = filteredEligible
+  const totalPages = Math.max(1, Math.ceil(filteredEligible.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const paginatedEligible = filteredEligible.slice((safePage - 1) * pageSize, safePage * pageSize);
+  const visibleIds = paginatedEligible
     .filter((student) => student.canProcess !== false)
     .map((student) => student.studentId);
   const allVisibleSelected =
@@ -86,6 +92,11 @@ function RegistrarReenrollment() {
       return next;
     });
   };
+
+  const eligibleCount = eligible.filter((student) => student.canProcess === true).length;
+  const awaitingCount = eligible.filter(
+    (student) => student.eligibilityStatus === "eligible",
+  ).length;
 
   const handleBulkReenroll = async () => {
     const selected = filteredEligible.filter((student) => selectedIds.has(student.studentId));
@@ -178,7 +189,7 @@ function RegistrarReenrollment() {
       <div className="grid gap-4 sm:grid-cols-3">
         <div className="rounded-xl border bg-card p-4 shadow-sm">
           <p className="text-xs text-muted-foreground">Eligible Students</p>
-          <p className="mt-1 font-heading text-2xl font-bold text-foreground">{eligible.length}</p>
+          <p className="mt-1 font-heading text-2xl font-bold text-foreground">{eligibleCount}</p>
         </div>
         <div className="rounded-xl border bg-card p-4 shadow-sm">
           <p className="text-xs text-muted-foreground">Total Active Students</p>
@@ -186,18 +197,8 @@ function RegistrarReenrollment() {
         </div>
         <div className="rounded-xl border bg-card p-4 shadow-sm">
           <p className="text-xs text-muted-foreground">Awaiting Re-enrollment</p>
-          <p className="mt-1 font-heading text-2xl font-bold text-warning">{eligible.length}</p>
+          <p className="mt-1 font-heading text-2xl font-bold text-warning">{awaitingCount}</p>
         </div>
-      </div>
-
-      <div className="relative max-w-md">
-        <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-        <input
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search by name, ID, or program..."
-          className="w-full rounded-lg border bg-card py-2 pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-accent"
-        />
       </div>
 
       {loadError && (
@@ -206,32 +207,45 @@ function RegistrarReenrollment() {
         </p>
       )}
 
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-sm text-muted-foreground">{selectedIds.size} selected</span>
-        <button
-          type="button"
-          onClick={handleApproveAllEligible}
-          disabled={loading || !eligible.some((student) => student.canProcess === true)}
-          className="rounded-lg bg-success px-3 py-2 text-sm font-medium text-white disabled:opacity-50"
-        >
-          {loading ? "Approving..." : "Approve All Eligible"}
-        </button>
-        <button
-          type="button"
-          onClick={handleBulkReenroll}
-          disabled={loading || selectedIds.size === 0}
-          className="rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
-        >
-          {loading ? "Approving..." : "Approve Selected"}
-        </button>
-        <button
-          type="button"
-          onClick={() => setSelectedIds(new Set())}
-          disabled={selectedIds.size === 0 || loading}
-          className="rounded-lg border px-3 py-2 text-sm font-medium text-foreground disabled:opacity-50"
-        >
-          Clear Selection
-        </button>
+      <div className="rounded-xl border bg-card p-3 shadow-sm">
+        <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+          <div className="relative w-full max-w-md">
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search by name, ID, or program..."
+              className="w-full rounded-lg border bg-background py-2 pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-accent"
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="mr-1 text-sm text-muted-foreground">{selectedIds.size} selected</span>
+            <button
+              type="button"
+              onClick={handleApproveAllEligible}
+              disabled={loading || eligibleCount === 0}
+              className="rounded-lg bg-success px-3 py-2 text-sm font-medium text-white disabled:opacity-50"
+            >
+              {loading ? "Approving..." : "Approve All Eligible"}
+            </button>
+            <button
+              type="button"
+              onClick={handleBulkReenroll}
+              disabled={loading || selectedIds.size === 0}
+              className="rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
+            >
+              {loading ? "Approving..." : "Approve Selected"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedIds(new Set())}
+              disabled={selectedIds.size === 0 || loading}
+              className="rounded-lg border px-3 py-2 text-sm font-medium text-foreground disabled:opacity-50"
+            >
+              Clear Selection
+            </button>
+          </div>
+        </div>
       </div>
 
       {bulkResult && (
@@ -282,9 +296,9 @@ function RegistrarReenrollment() {
         </div>
       )}
 
-      <div className="rounded-xl border bg-card shadow-sm overflow-hidden">
+      <div className="max-h-[calc(100vh-22rem)] overflow-auto rounded-xl border bg-card shadow-sm">
         <table className="w-full text-sm">
-          <thead>
+          <thead className="sticky top-0 z-10 bg-muted/95 backdrop-blur">
             <tr className="border-b bg-muted/50">
               <th className="px-4 py-3 text-left">
                 <input
@@ -309,7 +323,7 @@ function RegistrarReenrollment() {
             </tr>
           </thead>
           <tbody>
-            {filteredEligible.map((s, i) => (
+            {paginatedEligible.map((s, i) => (
               <motion.tr
                 key={s.studentId}
                 initial={{ opacity: 0 }}
@@ -369,7 +383,7 @@ function RegistrarReenrollment() {
                 </td>
               </motion.tr>
             ))}
-            {filteredEligible.length === 0 && (
+            {paginatedEligible.length === 0 && (
               <tr>
                 <td colSpan={8} className="px-4 py-8 text-center text-muted-foreground">
                   No eligible students for re-enrollment
@@ -378,6 +392,55 @@ function RegistrarReenrollment() {
             )}
           </tbody>
         </table>
+      </div>
+
+      <div className="flex flex-col gap-3 text-sm sm:flex-row sm:items-center sm:justify-between">
+        <p className="text-muted-foreground">
+          Showing {filteredEligible.length === 0 ? 0 : (safePage - 1) * pageSize + 1}-
+          {Math.min(safePage * pageSize, filteredEligible.length)} of {filteredEligible.length}{" "}
+          students
+        </p>
+        <div className="flex items-center gap-2">
+          <label className="text-muted-foreground" htmlFor="reenrollment-page-size">
+            Rows
+          </label>
+          <select
+            id="reenrollment-page-size"
+            value={pageSize}
+            onChange={(event) => {
+              setPageSize(Number(event.target.value));
+              setPage(1);
+            }}
+            className="rounded-lg border bg-card px-2 py-1.5 text-foreground"
+          >
+            <option value={10}>10</option>
+            <option value={25}>25</option>
+            <option value={50}>50</option>
+          </select>
+          <button
+            type="button"
+            aria-label="Previous page"
+            onClick={() => setPage((current) => Math.max(1, current - 1))}
+            disabled={safePage <= 1}
+            className="inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 disabled:opacity-50"
+          >
+            <ChevronLeft className="h-4 w-4" />
+            Previous
+          </button>
+          <span className="min-w-20 text-center text-muted-foreground">
+            Page {safePage} of {totalPages}
+          </span>
+          <button
+            type="button"
+            aria-label="Next page"
+            onClick={() => setPage((current) => Math.min(totalPages, current + 1))}
+            disabled={safePage >= totalPages}
+            className="inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 disabled:opacity-50"
+          >
+            Next
+            <ChevronRight className="h-4 w-4" />
+          </button>
+        </div>
       </div>
     </div>
   );

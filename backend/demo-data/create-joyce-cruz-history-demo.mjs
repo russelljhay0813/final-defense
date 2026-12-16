@@ -154,7 +154,8 @@ try {
     sourceDb,
     `SELECT id, subjectId, academicYearId, semesterId, sectionId, facultyId, schedule, room, status
      FROM subjectOfferings
-     WHERE facultyId=? AND id NOT LIKE 'demo-joyce-offering-%' ORDER BY id`,
+     WHERE facultyId=? AND id NOT LIKE 'demo-joyce-offering-%'
+       AND academicYearId NOT LIKE 'demo-joyce-ay-%' ORDER BY id`,
     [sourceJoyce.facultyId],
   );
   const sourceTerms = await all(
@@ -163,7 +164,8 @@ try {
      FROM subjectOfferings o
      JOIN academicYears a ON a.id=o.academicYearId
      JOIN semesters sem ON sem.id=o.semesterId
-     WHERE o.facultyId=? AND o.id NOT LIKE 'demo-joyce-offering-%'`,
+     WHERE o.facultyId=? AND o.id NOT LIKE 'demo-joyce-offering-%'
+       AND o.academicYearId NOT LIKE 'demo-joyce-ay-%'`,
     [sourceJoyce.facultyId],
   );
   sourceCurrentTerm = await get(sourceDb, "SELECT value FROM settings WHERE key='academicYear'");
@@ -189,9 +191,9 @@ try {
 } finally {
   await close(sourceDb);
 }
-if (!sourceOfferingIds || sourceOfferingIds.length !== 8) {
+if (!sourceOfferingIds || sourceOfferingIds.length < 8) {
   throw new Error(
-    `Expected Joyce's original 8 offerings; found ${sourceOfferingIds?.length ?? 0}.`,
+    `Expected at least Joyce's original 8 offerings; found ${sourceOfferingIds?.length ?? 0}.`,
   );
 }
 if (sourcePrograms.length < 2 || sourceCurriculum.length === 0) {
@@ -483,8 +485,12 @@ try {
   );
   const offeringsById = new Map(currentOfferings.map((offering) => [offering.id, offering]));
   for (const original of sourceOfferingIds) {
-    if (JSON.stringify(offeringsById.get(original.id)) !== JSON.stringify(original)) {
-      throw new Error(`An original Joyce offering changed: ${original.id}`);
+    const current = offeringsById.get(original.id);
+    const changed = Object.keys(original).some((key) => current?.[key] !== original[key]);
+    if (!current || changed) {
+      throw new Error(
+        `An original Joyce offering changed: ${original.id}; before=${JSON.stringify(original)} after=${JSON.stringify(current)}`,
+      );
     }
   }
   const integrity = await dbApi.all(db, "PRAGMA foreign_key_check");

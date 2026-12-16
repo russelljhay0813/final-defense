@@ -737,6 +737,22 @@ export interface StudentEnrollment {
   room?: string;
 }
 
+export interface AcademicHistoryEntry extends StudentEnrollment {
+  grade: number | null;
+  gradeStatus: "draft" | "submitted" | "finalized" | null;
+  gradePeriod: "prelim" | "midterm" | "final" | "overall" | null;
+  remarks: string | null;
+  provenanceMarker: string | null;
+}
+
+export interface AcademicHistoryData {
+  student: {
+    studentId: string;
+    name: string;
+  };
+  enrollments: AcademicHistoryEntry[];
+}
+
 export async function fetchEnrollments(
   studentIdOrFilters?: string | { studentId?: string; offeringId?: string; status?: string },
   offeringId?: string,
@@ -760,6 +776,10 @@ export async function fetchEnrollments(
   return requestAllPages<StudentEnrollment>("/api/enrollments", params);
 }
 
+export async function fetchAcademicHistory(studentId: string): Promise<AcademicHistoryData> {
+  return request<AcademicHistoryData>(`/api/academic-history/${encodeURIComponent(studentId)}`);
+}
+
 export async function createEnrollments(data: {
   studentId: string; // human-readable studentId
   offeringIds: string[]; // array of subjectOffering UUIDs
@@ -779,7 +799,7 @@ export interface GradeEntry {
   id: string;
   studentId: string; // UUID
   subjectOfferingId: string;
-  grade: number;
+  grade: number | null;
   maxPoints?: number;
   remarks?: string;
   submittedAt: number;

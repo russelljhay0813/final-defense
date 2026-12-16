@@ -23,6 +23,7 @@ let joyceToken;
 let otherFacultyToken;
 let otherFacultyOfferingId;
 let offerings;
+let rosterOfferings;
 let studentsByOffering;
 
 function openTestDatabase() {
@@ -174,6 +175,15 @@ before(async () => {
     );
     studentsByOffering.set(offering.id, { enrolled, allStatuses });
   }
+  rosterOfferings = offerings.filter(
+    (offering) =>
+      studentsByOffering.get(offering.id).enrolled.length === 5 &&
+      studentsByOffering.get(offering.id).allStatuses.length === 6 &&
+      studentsByOffering
+        .get(offering.id)
+        .allStatuses.some((student) => student.status === "completed"),
+  );
+  assert.equal(rosterOfferings.length, 8);
   await closeDatabase(db);
 
   const login = await request(
@@ -201,10 +211,22 @@ after(async () => {
 });
 
 test("Joyce's web and mobile faculty APIs share offerings and exact enrolled rosters", async () => {
-  assert.equal(offerings.length, 8);
+  assert.equal(offerings.length, 26);
   assert.ok(offerings.every((offering) => offering.status === "active"));
-  assert.ok(offerings.every((offering) => offering.academicYear === "2025-2026"));
-  assert.ok(offerings.every((offering) => offering.semester === "First Semester"));
+  assert.ok(
+    offerings.every((offering) =>
+      ["2024-2025", "2025-2026"].includes(offering.academicYear),
+    ),
+  );
+  assert.ok(
+    offerings.every((offering) =>
+      ["First Semester", "Second Semester"].includes(offering.semester),
+    ),
+  );
+  const periodOfferings = offerings.filter(
+    (offering) =>
+      offering.academicYear === "2025-2026" && offering.semester === "First Semester",
+  );
 
   const assigned = await request(
     "GET",
@@ -215,12 +237,12 @@ test("Joyce's web and mobile faculty APIs share offerings and exact enrolled ros
   assert.equal(assigned.status, 200, JSON.stringify(assigned.data));
   assert.deepEqual(
     assigned.data.map((offering) => offering.id).sort(),
-    offerings.map((offering) => offering.id).sort(),
+    periodOfferings.map((offering) => offering.id).sort(),
   );
   const restrictedStudentList = await request("GET", "/api/students", undefined, joyceToken);
   assert.equal(restrictedStudentList.status, 403);
 
-  for (const offering of offerings) {
+  for (const offering of rosterOfferings) {
     const expected = studentsByOffering.get(offering.id);
     const roster = await request(
       "GET",
@@ -251,7 +273,7 @@ test("Joyce's web and mobile faculty APIs share offerings and exact enrolled ros
 });
 
 test("roster refresh reflects backend enrollment changes without changing the source database", async () => {
-  const offering = offerings[0];
+  const offering = rosterOfferings[0];
   const student = studentsByOffering.get(offering.id).enrolled[0];
   const db = openTestDatabase();
   await dbRun(
@@ -283,7 +305,7 @@ test("roster refresh reflects backend enrollment changes without changing the so
 });
 
 test("attendance accepts enrolled students, rejects completed students, and syncs idempotently", async () => {
-  const offering = offerings[0];
+  const offering = rosterOfferings[0];
   const eligible = studentsByOffering.get(offering.id).enrolled[0];
   const completed = studentsByOffering
     .get(offering.id)

@@ -97,52 +97,69 @@ export async function assignVariedMockSchedules(db) {
      ORDER BY so.academicYearId, so.semesterId, so.sectionId, sub.code, so.id`,
   );
 
-  const groups = new Map();
-  for (const offering of offerings) {
-    const key = `${offering.academicYearId}|${offering.semesterId}|${offering.sectionId}`;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(offering);
+  const enrollmentRows = await all(
+    db,
+    `SELECT e.subjectOfferingId, e.studentId
+     FROM enrollments e
+     JOIN subjectOfferings so ON so.id = e.subjectOfferingId
+     JOIN sections sec ON sec.id = so.sectionId
+     WHERE e.status = 'enrolled' AND sec.code LIKE 'MOCK-%'`,
+  );
+  const studentsByOffering = new Map();
+  for (const row of enrollmentRows) {
+    if (!studentsByOffering.has(row.subjectOfferingId)) {
+      studentsByOffering.set(row.subjectOfferingId, new Set());
+    }
+    studentsByOffering.get(row.subjectOfferingId).add(row.studentId);
   }
 
   let updated = 0;
-  for (const group of groups.values()) {
-    const assigned = [];
-    for (let index = 0; index < group.length; index += 1) {
-      const offering = group[index];
-      const hashOffset =
-        stableIndex(offering.subjectCode) % MOCK_OFFERING_SCHEDULE_TEMPLATES.length;
-      let selected = null;
+  const assigned = [];
+  for (let index = 0; index < offerings.length; index += 1) {
+    const offering = offerings[index];
+    const offeringStudents = studentsByOffering.get(offering.id) || new Set();
+    const hashOffset = stableIndex(offering.subjectCode) % MOCK_OFFERING_SCHEDULE_TEMPLATES.length;
+    let selected = null;
 
-      for (let offset = 0; offset < MOCK_OFFERING_SCHEDULE_TEMPLATES.length; offset += 1) {
-        const template =
-          MOCK_OFFERING_SCHEDULE_TEMPLATES[
-            (hashOffset + offset) % MOCK_OFFERING_SCHEDULE_TEMPLATES.length
-          ];
-        const candidate = `${template.days} ${template.start}-${template.end}`;
-        if (!assigned.some((other) => schedulesConflict(candidate, other.schedule))) {
-          selected = template;
-          break;
-        }
+    for (let offset = 0; offset < MOCK_OFFERING_SCHEDULE_TEMPLATES.length; offset += 1) {
+      const template =
+        MOCK_OFFERING_SCHEDULE_TEMPLATES[
+          (hashOffset + offset) % MOCK_OFFERING_SCHEDULE_TEMPLATES.length
+        ];
+      const candidate = `${template.days} ${template.start}-${template.end}`;
+      const conflicts = assigned.some(
+        (other) =>
+          (other.sectionId === offering.sectionId ||
+            [...offeringStudents].some((studentId) => other.studentIds.has(studentId))) &&
+          schedulesConflict(candidate, other.schedule),
+      );
+      if (!conflicts) {
+        selected = template;
+        break;
       }
-
-      if (!selected) {
-        throw new Error(
-          `Unable to assign a non-conflicting synthetic schedule to ${offering.subjectCode}`,
-        );
-      }
-
-      const schedule = `${selected.days} ${selected.start}-${selected.end}`;
-      const room = `MOCK-RM-${String(100 + selected.roomOffset).padStart(3, "0")}`;
-      if (offering.schedule !== schedule || offering.room !== room) {
-        await run(db, "UPDATE subjectOfferings SET schedule = ?, room = ? WHERE id = ?", [
-          schedule,
-          room,
-          offering.id,
-        ]);
-        updated += 1;
-      }
-      assigned.push({ schedule });
     }
+
+    if (!selected) {
+      throw new Error(
+        `Unable to assign a non-conflicting synthetic schedule to ${offering.subjectCode}`,
+      );
+    }
+
+    const schedule = `${selected.days} ${selected.start}-${selected.end}`;
+    const room = `MOCK-RM-${String(100 + selected.roomOffset).padStart(3, "0")}`;
+    if (offering.schedule !== schedule || offering.room !== room) {
+      await run(db, "UPDATE subjectOfferings SET schedule = ?, room = ? WHERE id = ?", [
+        schedule,
+        room,
+        offering.id,
+      ]);
+      updated += 1;
+    }
+    assigned.push({
+      schedule,
+      sectionId: offering.sectionId,
+      studentIds: offeringStudents,
+    });
   }
 
   return {

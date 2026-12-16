@@ -216,6 +216,73 @@ before(async () => {
     }
   }
   assert.ok(termFixture, "the isolated DB needs a term pair with multiple eligible offerings");
+  const historicalSubject = termFixture.targetOfferings[1]?.subjectId;
+  if (historicalSubject) {
+    const historicalYear = await dbGet(db, "SELECT id FROM academicYears WHERE code = '2024-2025'");
+    const historicalSemester = historicalYear
+      ? await dbGet(db, "SELECT id FROM semesters WHERE academicYearId = ? AND sequence = 1", [
+          historicalYear.id,
+        ])
+      : null;
+    let historicalSection =
+      historicalYear && historicalSemester
+        ? await dbGet(
+            db,
+            `SELECT id FROM sections
+             WHERE programId = ? AND yearLevel = ? AND academicYearId = ? AND semesterId = ?
+             LIMIT 1`,
+            [
+              termFixture.programId,
+              termFixture.yearLevel,
+              historicalYear.id,
+              historicalSemester.id,
+            ],
+          )
+        : null;
+    if (historicalYear && historicalSemester && !historicalSection) {
+      historicalSection = { id: crypto.randomUUID() };
+      await dbRun(
+        db,
+        `INSERT INTO sections
+           (id, code, name, programId, yearLevel, semesterId, academicYearId, status, createdAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
+        [
+          historicalSection.id,
+          `WF-HIST-${crypto.randomUUID().slice(0, 8)}`,
+          `${termFixture.yearLevel} Workflow History`,
+          termFixture.programId,
+          termFixture.yearLevel,
+          historicalSemester.id,
+          historicalYear.id,
+          Date.now(),
+        ],
+      );
+    }
+    if (historicalYear && historicalSemester && historicalSection) {
+      const existingHistoricalOffering = await dbGet(
+        db,
+        `SELECT id FROM subjectOfferings
+         WHERE subjectId = ? AND academicYearId = ? AND semesterId = ? AND sectionId = ?`,
+        [historicalSubject, historicalYear.id, historicalSemester.id, historicalSection.id],
+      );
+      if (!existingHistoricalOffering) {
+        await dbRun(
+          db,
+          `INSERT INTO subjectOfferings
+             (id, subjectId, academicYearId, semesterId, sectionId, schedule, room, status, createdAt)
+           VALUES (?, ?, ?, ?, ?, 'TBA', 'TBA', 'active', ?)`,
+          [
+            crypto.randomUUID(),
+            historicalSubject,
+            historicalYear.id,
+            historicalSemester.id,
+            historicalSection.id,
+            Date.now(),
+          ],
+        );
+      }
+    }
+  }
   await closeDatabase(db);
 
   const port = await findFreePort();

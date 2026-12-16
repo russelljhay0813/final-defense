@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "start": "node index.js",
-    "test": "node --test tests/*.test.mjs",
+    "test": "node --test --test-concurrency=1 tests/*.test.mjs",
     "test:postgres": "node --test tests/postgres-*.test.mjs",
     "seed:test": "node seed-test-data.mjs",
     "seed:test:reset": "node seed-test-data.mjs --reset",
@@ -12,6 +12,9 @@
     "seed:step1-demo": "node demo-data/create-step1-academic-demo.mjs",
     "seed:faculty-history": "node demo-data/create-faculty-teaching-history-demo.mjs",
     "seed:joyce-history": "node demo-data/create-joyce-cruz-history-demo.mjs",
+    "reconcile:global-academic-data": "node migration/reconcile-global-academic-data.mjs",
+    "complete:2024-academic-data": "node migration/complete-2024-academic-data.mjs",
+    "assign:2025-faculty": "node migration/assign-faculty-to-academic-year.mjs",
     "start:joyce-history-demo": "node start-joyce-history-demo.mjs",
     "audit:student-academic-records": "node migration/reconcile-student-academic-records.mjs --database ../database/piat.db",
     "migrate:postgres": "node migration/import-sqlite-to-postgres.mjs",

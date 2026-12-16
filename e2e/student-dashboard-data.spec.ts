@@ -192,11 +192,13 @@ function makePayload(student: StudentFixture) {
 
   const grades = enrollments
     .filter((entry) => entry.status === "completed")
-    .map((entry) => ({
+    .map((entry, index) => ({
       id: `grade-${entry.id}`,
       studentId: student.databaseId,
       subjectOfferingId: entry.subjectOfferingId,
       grade: student.gwa,
+      remarks: index === 0 ? "Completed mock record" : null,
+      syntheticMarker: index === 0 ? "[SYNTHETIC-DEMO:E2E]" : null,
       period: "overall",
       type: "overall",
       status: "finalized",
@@ -232,7 +234,7 @@ function makePayload(student: StudentFixture) {
 const metadata = {
   years: [
     { id: currentPeriod.academicYearId, code: "2025-2026", name: "2025-2026", status: "active" },
-    { id: "ay-demo-2024-2025", code: "2024-2025", name: "Synthetic Demo", status: "inactive" },
+    { id: "ay-demo-2024-2025", code: "2024-2025", name: "2024-2025", status: "active" },
   ],
   semesters: [
     {
@@ -257,7 +259,7 @@ const metadata = {
       name: "First Semester",
       sequence: 1,
       academicYearId: "ay-demo-2024-2025",
-      status: "inactive",
+      status: "active",
     },
   ],
   programs: [],
@@ -297,6 +299,8 @@ async function setUpMockStudentApi(page: Page, student: StudentFixture) {
         academicYearCode: "2028-2029",
         semesterId: "semester-2028-2029-2",
         semesterName: "Second Semester",
+        subjectCode: "ARCHIVED-2028-2029",
+        subjectTitle: "Archived academic record",
       });
       payload.grades.push({
         ...grade,
@@ -346,6 +350,35 @@ async function setUpMockStudentApi(page: Page, student: StudentFixture) {
       });
 
     if (path === "/api/meta/academic-structure") return json(metadata);
+    if (path === `/api/academic-history/${student.studentId}`) {
+      const activeYearIds = new Set(metadata.years.map((year) => year.id));
+      const activeSemesterIds = new Set(metadata.semesters.map((semester) => semester.id));
+      return json({
+        student: { studentId: student.studentId, name: student.name },
+        enrollments: payload.enrollments
+          .filter(
+            (entry) =>
+              entry.status !== "dropped" &&
+              activeYearIds.has(entry.academicYearId) &&
+              activeSemesterIds.has(entry.semesterId),
+          )
+          .map((entry) => {
+            const grade = payload.grades.find(
+              (candidate) => candidate.subjectOfferingId === entry.subjectOfferingId,
+            );
+            return {
+              ...entry,
+              academicYear: entry.academicYearCode,
+              semester: entry.semesterName,
+              grade: grade?.grade ?? null,
+              gradeStatus: grade?.status ?? null,
+              gradePeriod: grade?.period ?? null,
+              remarks: grade?.remarks ?? null,
+              provenanceMarker: grade?.syntheticMarker ?? null,
+            };
+          }),
+      });
+    }
     if (path === "/api/students/eligible-for-reenrollment") {
       return json({ error: "Forbidden" }, 403);
     }
@@ -493,8 +526,8 @@ for (const student of students) {
 
   test(`student COR uses eligible enrollment periods for ${student.studentId}`, async ({
     page,
-  }) => {
-    const { corRequests } = await setUpMockStudentApi(page, student);
+  }, testInfo) => {
+    const { corRequests, payload } = await setUpMockStudentApi(page, student);
     await page.goto("/dashboard/student/cor", { waitUntil: "domcontentloaded" });
     await expect(page.getByRole("heading", { name: "Certificate of Registration" })).toBeVisible({
       timeout: 90_000,
@@ -506,7 +539,7 @@ for (const student of students) {
         ? `SUB-${student.studentId.slice(-4)}-0`
         : (student.activeEnrollments.find((entry) => entry.period === student.corPeriod)?.code ??
           "");
-    await expect(page.getByRole("button", { name: "Print COR" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Print Selected COR" })).toBeVisible();
     await expect(page.getByText(expectedCode, { exact: true }).first()).toBeVisible();
     await expect(page.getByText("Year Level:", { exact: true }).locator("xpath=..")).toContainText(
       student.corYearLevel,
@@ -524,5 +557,88 @@ for (const student of students) {
     expect(corRequests.at(-1)).toBe(
       `?academicYearId=${periods.demo.academicYearId}&semesterId=${periods.demo.semesterId}`,
     );
+
+    const semesterSelect = page.getByLabel("Semester");
+    await page.getByLabel("Academic Year").selectOption(periods.current.academicYearId);
+    await semesterSelect.selectOption(periods.current.semesterId);
+    const currentPeriodCode = payload.enrollments.find(
+      (entry) =>
+        entry.academicYearId === periods.current.academicYearId &&
+        entry.semesterId === periods.current.semesterId &&
+        entry.status !== "dropped",
+    )?.subjectCode;
+    if (currentPeriodCode) {
+      await expect(page.getByText(currentPeriodCode, { exact: true }).first()).toBeVisible();
+    } else {
+      await expect(page.getByText(/No active enrollment record found/)).toBeVisible();
+    }
+
+    await semesterSelect.selectOption(periods.next.semesterId);
+    const nextPeriodCode = payload.enrollments.find(
+      (entry) =>
+        entry.academicYearId === periods.next.academicYearId &&
+        entry.semesterId === periods.next.semesterId &&
+        entry.status !== "dropped",
+    )?.subjectCode;
+    if (nextPeriodCode) {
+      await expect(page.getByText(nextPeriodCode, { exact: true }).first()).toBeVisible();
+    } else {
+      await expect(page.getByText(/No active enrollment record found/)).toBeVisible();
+    }
+
+    await page.getByLabel("Academic Year").selectOption(periods.demo.academicYearId);
+    await expect(page.getByText(historicalCode, { exact: true }).first()).toBeVisible();
+    const previousButton = page.getByRole("button", { name: "Previous" });
+    const nextButton = page.getByRole("button", { name: "Next" });
+    await expect(previousButton).toBeDisabled();
+    await expect(nextButton).toBeEnabled();
+    await nextButton.click();
+    const nextPeriod = nextPeriodCode ? periods.next : periods.current;
+    await expect(
+      page.getByText("Academic Year:", { exact: true }).locator("xpath=.."),
+    ).toContainText(nextPeriod.academicYearCode);
+    await expect(page.getByText("Semester:", { exact: true }).locator("xpath=..")).toContainText(
+      nextPeriod.semesterName,
+    );
+    await expect(previousButton).toBeEnabled();
+    await previousButton.click();
+    await expect(page.getByText(historicalCode, { exact: true }).first()).toBeVisible();
+
+    await page.emulateMedia({ media: "print" });
+    await expect(page.locator(".cor-document")).toBeVisible();
+    await expect(page.locator(".academic-history-document")).toBeHidden();
+    const currentCorPdf = await page.pdf({
+      path: testInfo.outputPath("current-cor.pdf"),
+      format: "A4",
+      printBackground: true,
+    });
+    expect(Buffer.from(currentCorPdf).subarray(0, 4).toString("ascii")).toBe("%PDF");
+    await page.emulateMedia({ media: "screen" });
+    await page.locator('input[name="print-mode"]').nth(1).check();
+    const historyDocument = page.locator(".academic-history-document");
+    await expect(
+      historyDocument.getByRole("columnheader", { name: "Instructor" }).first(),
+    ).toBeVisible();
+    await expect(
+      historyDocument.getByRole("columnheader", { name: "Section" }).first(),
+    ).toBeVisible();
+    await expect(
+      historyDocument.getByText("Historical record - not a current Certificate of Registration."),
+    ).toBeVisible();
+    await expect(historyDocument.getByText("ARCHIVED-2028-2029", { exact: true })).toHaveCount(0);
+    await expect(historyDocument.getByText(/2028-2029/)).toHaveCount(0);
+    const provenanceRemark = historyDocument.getByRole("cell", { name: /Completed mock record/ });
+    await expect(provenanceRemark.first()).toContainText("Completed mock record");
+    await expect(provenanceRemark.first()).toContainText("Provenance: [SYNTHETIC-DEMO:E2E]");
+    await page.emulateMedia({ media: "print" });
+    await expect(historyDocument).toBeVisible();
+    await expect(page.locator(".cor-document")).toBeHidden();
+    await expect(page.locator("nav").first()).toBeHidden();
+    const academicHistoryPdf = await page.pdf({
+      path: testInfo.outputPath("academic-history.pdf"),
+      format: "A4",
+      printBackground: true,
+    });
+    expect(Buffer.from(academicHistoryPdf).subarray(0, 4).toString("ascii")).toBe("%PDF");
   });
 }

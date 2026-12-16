@@ -137,6 +137,12 @@
 @page {
   size: A4 portrait;
   margin: 12mm;
+
+  @bottom-right {
+    color: #475569;
+    content: "Page " counter(page) " of " counter(pages);
+    font-size: 8pt;
+  }
 }
 
 @media print {
@@ -173,6 +179,28 @@
   .academic-history-document table {
     width: 100%;
     font-size: 9pt;
+  }
+
+  .cor-document .overflow-x-auto {
+    overflow: visible !important;
+  }
+
+  .cor-document table {
+    min-width: 0 !important;
+    table-layout: fixed;
+  }
+
+  .academic-history-table {
+    table-layout: fixed;
+    font-size: 7.5pt !important;
+  }
+
+  .cor-document th,
+  .cor-document td,
+  .academic-history-table th,
+  .academic-history-table td {
+    overflow-wrap: anywhere;
+    vertical-align: top;
   }
 
   .cor-document thead,

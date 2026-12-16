@@ -21,6 +21,9 @@
     "seed:step1-demo": "cd backend && npm run seed:step1-demo",
     "seed:faculty-history": "cd backend && npm run seed:faculty-history",
     "seed:joyce-history": "cd backend && npm run seed:joyce-history",
+    "reconcile:global-academic-data": "cd backend && node migration/reconcile-global-academic-data.mjs",
+    "complete:2024-academic-data": "cd backend && node migration/complete-2024-academic-data.mjs",
+    "assign:2025-faculty": "cd backend && node migration/assign-faculty-to-academic-year.mjs",
     "backend:start:joyce-history-demo": "cd backend && npm run start:joyce-history-demo"
   },
   "dependencies": {

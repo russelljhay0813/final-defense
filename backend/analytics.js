@@ -232,9 +232,13 @@ export async function buildAnalytics(db, query) {
     offeringParams.push(section.id);
   }
   const offeringWhere = offeringConditions.join(" AND ");
-  const enrollmentWhere = `e.status = 'enrolled' AND ${offeringConditions
-    .map((condition) => condition.replace(/\bo\./g, "o."))
-    .join(" AND ")}`;
+  const enrollmentConditions = [
+    "e.status IN ('enrolled', 'completed')",
+    ...offeringConditions
+      .filter((condition) => condition !== "o.status = 'active'")
+      .map((condition) => condition.replace(/\bo\./g, "o.")),
+  ];
+  const enrollmentWhere = enrollmentConditions.join(" AND ");
   const enrollmentParams = [...offeringParams];
   const enrollmentTrendConditions = [
     "e.status IN ('enrolled', 'completed')",
@@ -323,7 +327,10 @@ export async function buildAnalytics(db, query) {
     evaluationAverage,
   ] = await Promise.all([
     Promise.all([
-      all(db, "SELECT id, code AS name FROM academicYears ORDER BY code DESC"),
+      all(
+        db,
+        "SELECT id, code AS name FROM academicYears WHERE status = 'active' ORDER BY code DESC",
+      ),
       academicYear
         ? all(
             db,
@@ -379,33 +386,57 @@ export async function buildAnalytics(db, query) {
     ),
     all(
       db,
-      `WITH enrolled_by_program AS (
-         SELECT sec.programId, COUNT(DISTINCT e.studentId) AS count
+      `WITH ranked_enrollment AS (
+         SELECT e.studentId, sec.programId, sec.yearLevel,
+                ROW_NUMBER() OVER (
+                  PARTITION BY ay.code, e.studentId
+                  ORDER BY sem.sequence DESC, e.enrolledAt DESC, e.id DESC
+                ) AS rankNumber
          FROM enrollments e
          JOIN subjectOfferings o ON o.id = e.subjectOfferingId
+         JOIN academicYears ay ON ay.id = o.academicYearId
+         JOIN semesters sem ON sem.id = o.semesterId
          JOIN sections sec ON sec.id = o.sectionId
          WHERE ${enrollmentWhere}
-         GROUP BY sec.programId
+       ),
+       canonical_enrollment AS (
+         SELECT studentId, programId, yearLevel
+         FROM ranked_enrollment
+         WHERE rankNumber = 1
        )
-       SELECT p.name AS label, COALESCE(enrolled.count, 0) AS count
+       SELECT p.name AS label, COUNT(DISTINCT canonical.studentId) AS count
        FROM programs p
-       LEFT JOIN enrolled_by_program enrolled ON enrolled.programId = p.id
+       LEFT JOIN canonical_enrollment canonical ON canonical.programId = p.id
        WHERE p.status = 'active' ${program ? "AND p.id = ?" : ""}
-       UNION ALL
-       SELECT 'Unassigned' AS label, count
-       FROM enrolled_by_program
-       WHERE programId IS NULL
-       ORDER BY label`,
+       GROUP BY p.id, p.name
+       ORDER BY p.name`,
       [...enrollmentParams, ...(program ? [program.id] : [])],
     ),
     all(
       db,
-      `SELECT COALESCE(sec.yearLevel, 'Unassigned') AS label, COUNT(DISTINCT e.studentId) AS count
-       FROM enrollments e
-       JOIN subjectOfferings o ON o.id = e.subjectOfferingId
-       JOIN sections sec ON sec.id = o.sectionId
-       WHERE ${enrollmentWhere}
-       GROUP BY sec.yearLevel ORDER BY label`,
+      `WITH ranked_enrollment AS (
+         SELECT e.studentId, sec.yearLevel,
+                ROW_NUMBER() OVER (
+                  PARTITION BY ay.code, e.studentId
+                  ORDER BY sem.sequence DESC, e.enrolledAt DESC, e.id DESC
+                ) AS rankNumber
+         FROM enrollments e
+         JOIN subjectOfferings o ON o.id = e.subjectOfferingId
+         JOIN academicYears ay ON ay.id = o.academicYearId
+         JOIN semesters sem ON sem.id = o.semesterId
+         JOIN sections sec ON sec.id = o.sectionId
+         WHERE ${enrollmentWhere}
+       ),
+       canonical_enrollment AS (
+         SELECT studentId, yearLevel
+         FROM ranked_enrollment
+         WHERE rankNumber = 1
+       )
+       SELECT COALESCE(canonical.yearLevel, 'Unassigned') AS label,
+              COUNT(DISTINCT canonical.studentId) AS count
+       FROM canonical_enrollment canonical
+       GROUP BY canonical.yearLevel
+       ORDER BY label`,
       enrollmentParams,
     ),
     all(
@@ -451,7 +482,7 @@ export async function buildAnalytics(db, query) {
          SELECT o.id, o.academicYearId
          FROM subjectOfferings o
          JOIN sections sec ON sec.id = o.sectionId
-         WHERE o.status = 'active'
+         WHERE 1 = 1
            ${program ? "AND sec.programId = ?" : ""}
            ${yearLevel && yearLevel !== "all" ? "AND sec.yearLevel = ?" : ""}
        ) annualOffering ON annualOffering.academicYearId = ay.id

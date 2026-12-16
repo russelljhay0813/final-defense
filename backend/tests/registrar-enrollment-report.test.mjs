@@ -22,6 +22,7 @@ let adminToken;
 let registrarToken;
 let studentToken;
 let fixture;
+let baselineReport;
 let backendOutput = "";
 
 function openTestDatabase() {
@@ -110,12 +111,98 @@ async function waitForBackend() {
   throw new Error("Isolated report backend did not become ready");
 }
 
+async function getBaselineReport(db) {
+  const currentYear = await dbGet(
+    db,
+    "SELECT id FROM academicYears WHERE code = '2025-2026' AND status = 'active'",
+  );
+  const currentSemester = await dbGet(
+    db,
+    "SELECT id FROM semesters WHERE academicYearId = ? AND sequence = 1 AND status = 'active'",
+    [currentYear.id],
+  );
+  const total = await dbGet(
+    db,
+    `SELECT COUNT(DISTINCT e.studentId) AS students, COUNT(DISTINCT e.id) AS records
+     FROM enrollments e
+     JOIN subjectOfferings o ON o.id = e.subjectOfferingId
+     WHERE o.academicYearId = ? AND o.semesterId = ?
+       AND e.status = 'enrolled'`,
+    [currentYear.id, currentSemester.id],
+  );
+  const byStatus = await dbGet(
+    db,
+    `SELECT
+       COUNT(DISTINCT CASE WHEN e.status = 'enrolled' THEN e.studentId END) AS enrolledStudents,
+       COUNT(DISTINCT CASE WHEN e.status = 'enrolled' THEN e.id END) AS enrolledRecords,
+       COUNT(DISTINCT CASE WHEN e.status = 'completed' THEN e.studentId END) AS completedStudents,
+       COUNT(DISTINCT CASE WHEN e.status = 'completed' THEN e.id END) AS completedRecords,
+       COUNT(DISTINCT CASE WHEN e.status = 'dropped' THEN e.studentId END) AS droppedStudents,
+       COUNT(DISTINCT CASE WHEN e.status = 'dropped' THEN e.id END) AS droppedRecords,
+       COUNT(DISTINCT CASE WHEN e.status IN ('enrolled', 'completed') THEN e.studentId END) AS allStudents,
+       COUNT(DISTINCT CASE WHEN e.status IN ('enrolled', 'completed') THEN e.id END) AS allRecords
+     FROM enrollments e
+     JOIN subjectOfferings o ON o.id = e.subjectOfferingId
+     WHERE o.academicYearId = ? AND o.semesterId = ?`,
+    [currentYear.id, currentSemester.id],
+  );
+  const annual = await dbGet(
+    db,
+    `SELECT COUNT(DISTINCT e.studentId) AS students
+     FROM enrollments e
+     JOIN subjectOfferings o ON o.id = e.subjectOfferingId
+     WHERE o.academicYearId = ?
+       AND e.status IN ('enrolled', 'completed')`,
+    [currentYear.id],
+  );
+  const annualRecords = await dbGet(
+    db,
+    `SELECT COUNT(DISTINCT e.id) AS records
+     FROM enrollments e
+     JOIN subjectOfferings o ON o.id = e.subjectOfferingId
+     WHERE o.academicYearId = ?
+       AND e.status = 'enrolled'`,
+    [currentYear.id],
+  );
+  const reportAnnualStudents = await dbGet(
+    db,
+    `SELECT COUNT(DISTINCT e.studentId) AS students
+     FROM enrollments e
+     JOIN subjectOfferings o ON o.id = e.subjectOfferingId
+     WHERE o.academicYearId = ?
+       AND e.status = 'enrolled'`,
+    [currentYear.id],
+  );
+  const currentEnrollment = await dbGet(
+    db,
+    `SELECT COUNT(DISTINCT e.studentId) AS students
+     FROM enrollments e
+     JOIN subjectOfferings o ON o.id = e.subjectOfferingId
+     WHERE o.academicYearId = ? AND o.semesterId = ?
+       AND e.status IN ('enrolled', 'completed')`,
+    [currentYear.id, currentSemester.id],
+  );
+  return {
+    current: {
+      students: Number(total.students),
+      records: Number(total.records),
+    },
+    annualStudents: Number(annual.students),
+    reportAnnualStudents: Number(reportAnnualStudents.students),
+    annualRecords: Number(annualRecords.records),
+    currentEnrollmentStudents: Number(currentEnrollment.students),
+    status: Object.fromEntries(
+      Object.entries(byStatus).map(([key, value]) => [key, Number(value)]),
+    ),
+  };
+}
+
 async function insertAcademicFixtures(db) {
   const prefix = `report-${crypto.randomUUID()}`;
   const timestamp = Date.now();
   const currentYear = await dbGet(
     db,
-    "SELECT id, code FROM academicYears WHERE code = '2026-2027' AND status = 'active'",
+    "SELECT id, code FROM academicYears WHERE code = '2025-2026' AND status = 'active'",
   );
   assert.ok(currentYear, "configured academic year must exist");
   const yearId = currentYear.id;
@@ -201,6 +288,7 @@ async function insertAcademicFixtures(db) {
       ],
     );
   }
+
   for (let index = 0; index < studentIds.length; index += 1) {
     await dbRun(
       db,
@@ -282,9 +370,7 @@ async function insertAcademicFixtures(db) {
   }
 
   await dbRun(db, "UPDATE settings SET value = ? WHERE key = 'academicYear'", [currentYear.code]);
-  await dbRun(db, "UPDATE settings SET value = ? WHERE key = 'semester'", [
-    "First Semester",
-  ]);
+  await dbRun(db, "UPDATE settings SET value = ? WHERE key = 'semester'", ["First Semester"]);
   fixture = {
     yearId,
     historicalYearId,
@@ -315,6 +401,7 @@ before(async () => {
   await copyFile(sourceDatabase, databasePath);
   const db = openTestDatabase();
   try {
+    baselineReport = await getBaselineReport(db);
     await insertAcademicFixtures(db);
   } finally {
     await closeDatabase(db);
@@ -355,8 +442,8 @@ after(async () => {
 test("default report counts distinct students and separate subject records in the current term", async () => {
   const response = await enrollmentReport();
   assert.equal(response.status, 200, JSON.stringify(response.data));
-  assert.equal(response.data.totalEnrolled, 3);
-  assert.equal(response.data.subjectEnrollments, 4);
+  assert.equal(response.data.totalEnrolled, baselineReport.current.students + 3);
+  assert.equal(response.data.subjectEnrollments, baselineReport.current.records + 4);
   assert.equal(response.data.filters.academicYearId, fixture.yearId);
   assert.equal(response.data.filters.semesterId, fixture.semesterOneId);
   assert.equal(response.data.byProgram[fixture.programZeroName], 0);
@@ -400,16 +487,16 @@ test("academic-year and semester filters include only their matching offerings",
     status: "enrolled",
   });
   assert.equal(byYear.status, 200);
-  assert.equal(byYear.data.totalEnrolled, 3);
-  assert.equal(byYear.data.subjectEnrollments, 5);
+  assert.equal(byYear.data.totalEnrolled, baselineReport.reportAnnualStudents + 3);
+  assert.equal(byYear.data.subjectEnrollments, baselineReport.annualRecords + 5);
 
   const bySemester = await enrollmentReport({
     semesterId: fixture.semesterOneId,
     status: "enrolled",
   });
   assert.equal(bySemester.status, 200);
-  assert.equal(bySemester.data.totalEnrolled, 3);
-  assert.equal(bySemester.data.subjectEnrollments, 4);
+  assert.equal(bySemester.data.totalEnrolled, baselineReport.current.students + 3);
+  assert.equal(bySemester.data.subjectEnrollments, baselineReport.current.records + 4);
   assert.equal(bySemester.data.byProgram[fixture.programZeroName], 0);
   assert.equal(fixture.inactiveProgramName in bySemester.data.byProgram, false);
 
@@ -451,18 +538,18 @@ test("program and combined filters use the same filtered enrollment set", async 
 test("status filters include only the selected valid status or all valid statuses", async () => {
   const dropped = await enrollmentReport({ status: "dropped" });
   assert.equal(dropped.status, 200);
-  assert.equal(dropped.data.totalEnrolled, 1);
-  assert.equal(dropped.data.subjectEnrollments, 1);
+  assert.equal(dropped.data.totalEnrolled, baselineReport.status.droppedStudents + 1);
+  assert.equal(dropped.data.subjectEnrollments, baselineReport.status.droppedRecords + 1);
 
   const completed = await enrollmentReport({ status: "completed" });
   assert.equal(completed.status, 200);
-  assert.equal(completed.data.totalEnrolled, 1);
-  assert.equal(completed.data.subjectEnrollments, 1);
+  assert.equal(completed.data.totalEnrolled, baselineReport.status.completedStudents + 1);
+  assert.equal(completed.data.subjectEnrollments, baselineReport.status.completedRecords + 1);
 
   const allStatuses = await enrollmentReport({ status: "all" });
   assert.equal(allStatuses.status, 200);
-  assert.equal(allStatuses.data.totalEnrolled, 5);
-  assert.equal(allStatuses.data.subjectEnrollments, 6);
+  assert.equal(allStatuses.data.totalEnrolled, baselineReport.status.allStudents + 4);
+  assert.equal(allStatuses.data.subjectEnrollments, baselineReport.status.allRecords + 5);
 
   const invalid = await enrollmentReport({ status: "cancelled" });
   assert.equal(invalid.status, 400);
@@ -470,8 +557,8 @@ test("status filters include only the selected valid status or all valid statuse
 
 test("current-term default excludes historical enrolled records and empty filters return zero", async () => {
   const currentTerm = await enrollmentReport();
-  assert.equal(currentTerm.data.totalEnrolled, 3);
-  assert.equal(currentTerm.data.subjectEnrollments, 4);
+  assert.equal(currentTerm.data.totalEnrolled, baselineReport.current.students + 3);
+  assert.equal(currentTerm.data.subjectEnrollments, baselineReport.current.records + 4);
 
   const historical = await enrollmentReport({
     academicYearId: fixture.historicalYearId,
@@ -608,7 +695,7 @@ test("academic metadata and dashboard counts remain consistent with distinct cur
   assert.equal(metadata.status, 200);
   assert.deepEqual(
     metadata.data.years.map((year) => year.code),
-    ["2025-2026", "2026-2027"],
+    ["2024-2025", "2025-2026"],
   );
   for (const year of metadata.data.years) {
     const yearSemesters = metadata.data.semesters.filter(
@@ -620,38 +707,61 @@ test("academic metadata and dashboard counts remain consistent with distinct cur
   assert.equal(metadata.data.currentContext.academicYearId, fixture.yearId);
   assert.equal(metadata.data.currentContext.semesterId, fixture.semesterOneId);
 
-  const rejectedInactiveYear = await request(
-    "/api/settings",
-    adminToken,
-    "PUT",
-    { academicYear: "2027-2028", semester: "First Semester" },
-  );
+  const rejectedInactiveYear = await request("/api/settings", adminToken, "PUT", {
+    academicYear: "2027-2028",
+    semester: "First Semester",
+  });
   assert.equal(rejectedInactiveYear.status, 400);
 
   const analytics = await request("/api/dashboard/analytics", adminToken);
   assert.equal(analytics.status, 200);
-  assert.equal(analytics.data.studentEnrollmentSummary.enrolled, 3);
-
   const db = openTestDatabase();
-  let expectedEligibleStudents;
+  let expectedSummaryEnrolled;
   try {
     const result = await dbGet(
       db,
-      `SELECT COUNT(DISTINCT s.id) AS count
-       FROM students s JOIN users u ON u.id = s.userId
-       WHERE s.status IN ('approved', 'active')
-         AND u.role = 'student' AND u.status = 'active'`,
+      `WITH eligible_students AS (
+         SELECT DISTINCT s.id
+         FROM students s JOIN users u ON u.id = s.userId
+         WHERE s.status IN ('approved', 'active')
+           AND u.role = 'student' AND u.status = 'active'
+       ),
+       current_enrollment AS (
+         SELECT studentId
+         FROM (
+           SELECT e.studentId,
+                  ROW_NUMBER() OVER (
+                    PARTITION BY e.studentId
+                    ORDER BY e.enrolledAt DESC, o.id DESC
+                  ) AS rowNumber
+           FROM enrollments e
+           JOIN subjectOfferings o ON o.id = e.subjectOfferingId
+           WHERE e.status IN ('enrolled', 'completed')
+             AND o.academicYearId = ? AND o.semesterId = ?
+         )
+         WHERE rowNumber = 1
+       )
+       SELECT COUNT(DISTINCT CASE WHEN enrollment.studentId IS NOT NULL THEN es.id END) AS count
+       FROM eligible_students es
+       LEFT JOIN current_enrollment enrollment ON enrollment.studentId = es.id`,
+      [fixture.yearId, fixture.semesterOneId],
     );
-    expectedEligibleStudents = result.count;
+    expectedSummaryEnrolled = Number(result.count);
   } finally {
     await closeDatabase(db);
   }
+  assert.equal(
+    analytics.data.studentEnrollmentSummary.enrolled,
+    expectedSummaryEnrolled,
+    JSON.stringify(analytics.data.studentEnrollmentSummary),
+  );
+  const expectedAnnualStudents = baselineReport.annualStudents + 4;
   const adminDashboard = await request("/api/dashboard/admin", adminToken);
   assert.equal(adminDashboard.status, 200);
-  assert.equal(adminDashboard.data.totalStudents, expectedEligibleStudents);
+  assert.equal(adminDashboard.data.totalStudents, expectedAnnualStudents);
   const registrarDashboard = await request("/api/dashboard/registrar", registrarToken);
   assert.equal(registrarDashboard.status, 200);
-  assert.equal(registrarDashboard.data.activeStudents, expectedEligibleStudents);
+  assert.equal(registrarDashboard.data.activeStudents, expectedAnnualStudents);
 });
 
 test("registrar activity descriptions resolve records without exposing raw details", async () => {

@@ -572,7 +572,7 @@ test("student detail uses the configured term, verified program links, and appro
   assert.equal(unassigned.program, null);
 });
 
-test("year-level analytics separate enrolled and approved students and match SQL totals", async () => {
+test("year-level analytics use canonical academic-year populations and current-term gaps", async () => {
   const analytics = await request("GET", "/api/dashboard/analytics", undefined, adminToken);
   assert.equal(analytics.status, 200, JSON.stringify(analytics.data));
   assert.equal(analytics.data.academicYear, academicContext.academicYear);
@@ -593,6 +593,15 @@ test("year-level analytics separate enrolled and approved students and match SQL
 
   const database = openTestDatabase();
   try {
+    const academicYearPopulation = await dbGet(
+      database,
+      `SELECT COUNT(DISTINCT e.studentId) AS totalStudents
+       FROM enrollments e
+       JOIN subjectOfferings o ON o.id = e.subjectOfferingId
+       WHERE e.status IN ('enrolled', 'completed')
+         AND o.academicYearId = ?`,
+      [academicContext.academicYearId],
+    );
     const sqlSummary = await dbGet(
       database,
       `WITH eligible_students AS (
@@ -613,7 +622,7 @@ test("year-level analytics separate enrolled and approved students and match SQL
              ) AS rowNumber
            FROM enrollments e
            JOIN subjectOfferings o ON o.id = e.subjectOfferingId
-           WHERE e.status = 'enrolled'
+           WHERE e.status IN ('enrolled', 'completed')
              AND o.academicYearId = ?
              AND o.semesterId = ?
          )
@@ -638,6 +647,38 @@ test("year-level analytics separate enrolled and approved students and match SQL
     );
     const sqlYearLevelCounts = await dbAll(
       database,
+      `WITH ranked_enrollment AS (
+         SELECT e.studentId, sec.yearLevel,
+                ROW_NUMBER() OVER (
+                  PARTITION BY ay.code, e.studentId
+                  ORDER BY sem.sequence DESC, e.enrolledAt DESC, e.id DESC
+                ) AS rankNumber
+         FROM enrollments e
+         JOIN subjectOfferings o ON o.id = e.subjectOfferingId
+         JOIN academicYears ay ON ay.id = o.academicYearId
+         JOIN semesters sem ON sem.id = o.semesterId
+         JOIN sections sec ON sec.id = o.sectionId
+         WHERE e.status IN ('enrolled', 'completed')
+           AND o.academicYearId = ?
+       ),
+       canonical_enrollment AS (
+         SELECT studentId, yearLevel
+         FROM ranked_enrollment
+         WHERE rankNumber = 1
+       )
+       SELECT
+         'enrolled' AS cohort,
+         CASE WHEN yearLevel IN ('1st Year', '2nd Year', '3rd Year', '4th Year')
+           THEN yearLevel ELSE 'Unassigned' END AS yearLevel,
+         COUNT(DISTINCT studentId) AS count
+       FROM canonical_enrollment
+       GROUP BY cohort, CASE
+         WHEN yearLevel IN ('1st Year', '2nd Year', '3rd Year', '4th Year')
+           THEN yearLevel ELSE 'Unassigned' END`,
+      [academicContext.academicYearId],
+    );
+    const sqlApprovedNotEnrolledCounts = await dbAll(
+      database,
       `WITH eligible_students AS (
          SELECT DISTINCT s.id, s.status
          FROM students s
@@ -646,53 +687,35 @@ test("year-level analytics separate enrolled and approved students and match SQL
            AND u.role = 'student' AND u.status = 'active'
        ),
        current_enrollment AS (
-         SELECT studentId, yearLevel
+         SELECT studentId
          FROM (
-           SELECT
-             e.studentId,
-             sec.yearLevel,
-             ROW_NUMBER() OVER (
-               PARTITION BY e.studentId
-               ORDER BY e.enrolledAt DESC, o.id DESC
-             ) AS rowNumber
+           SELECT e.studentId,
+                  ROW_NUMBER() OVER (
+                    PARTITION BY e.studentId
+                    ORDER BY e.enrolledAt DESC, o.id DESC
+                  ) AS rankNumber
            FROM enrollments e
            JOIN subjectOfferings o ON o.id = e.subjectOfferingId
-           LEFT JOIN sections sec ON sec.id = o.sectionId
-           WHERE e.status = 'enrolled'
+           WHERE e.status IN ('enrolled', 'completed')
              AND o.academicYearId = ?
              AND o.semesterId = ?
          )
-         WHERE rowNumber = 1
-       ),
-       classified_students AS (
-         SELECT
-           es.id,
-           CASE
-             WHEN enrollment.studentId IS NOT NULL THEN 'enrolled'
-             WHEN es.status = 'approved' THEN 'approvedNotEnrolled'
-             ELSE 'activeNotEnrolled'
-           END AS cohort,
-           CASE
-             WHEN enrollment.studentId IS NOT NULL THEN enrollment.yearLevel
-             WHEN es.status = 'approved' THEN application.yearLevel
-           END AS yearLevel
-         FROM eligible_students es
-         LEFT JOIN current_enrollment enrollment ON enrollment.studentId = es.id
-         LEFT JOIN studentRegistrationApplications application
-           ON application.studentId = es.id
-           AND application.academicYearId = ?
-           AND application.semesterId = ?
+         WHERE rankNumber = 1
        )
-       SELECT
-         cohort,
-         CASE WHEN yearLevel IN ('1st Year', '2nd Year', '3rd Year', '4th Year')
-           THEN yearLevel ELSE 'Unassigned' END AS yearLevel,
-         COUNT(DISTINCT id) AS count
-       FROM classified_students
-       WHERE cohort IN ('enrolled', 'approvedNotEnrolled')
-       GROUP BY cohort, CASE
-         WHEN yearLevel IN ('1st Year', '2nd Year', '3rd Year', '4th Year')
-           THEN yearLevel ELSE 'Unassigned' END`,
+       SELECT 'approvedNotEnrolled' AS cohort,
+              CASE WHEN application.yearLevel IN ('1st Year', '2nd Year', '3rd Year', '4th Year')
+                THEN application.yearLevel ELSE 'Unassigned' END AS yearLevel,
+              COUNT(DISTINCT es.id) AS count
+       FROM eligible_students es
+       LEFT JOIN current_enrollment enrollment ON enrollment.studentId = es.id
+       LEFT JOIN studentRegistrationApplications application
+         ON application.studentId = es.id
+        AND application.academicYearId = ?
+        AND application.semesterId = ?
+       WHERE es.status = 'approved' AND enrollment.studentId IS NULL
+       GROUP BY CASE
+         WHEN application.yearLevel IN ('1st Year', '2nd Year', '3rd Year', '4th Year')
+           THEN application.yearLevel ELSE 'Unassigned' END`,
       [
         academicContext.academicYearId,
         academicContext.semesterId,
@@ -700,6 +723,7 @@ test("year-level analytics separate enrolled and approved students and match SQL
         academicContext.semesterId,
       ],
     );
+    sqlYearLevelCounts.push(...sqlApprovedNotEnrolledCounts);
     const expectedCountsFor = (cohort) =>
       yearLevels.map((yearLevel) => ({
         yearLevel,
@@ -709,7 +733,7 @@ test("year-level analytics separate enrolled and approved students and match SQL
           )?.count ?? 0,
       }));
 
-    assert.equal(analytics.data.totalStudents, sqlSummary.totalStudents);
+    assert.equal(analytics.data.totalStudents, academicYearPopulation.totalStudents);
     assert.deepEqual(analytics.data.studentEnrollmentSummary, {
       enrolled: sqlSummary.enrolled,
       approvedNotEnrolled: sqlSummary.approvedNotEnrolled,
@@ -718,7 +742,7 @@ test("year-level analytics separate enrolled and approved students and match SQL
     });
     assert.equal(
       analytics.data.studentsByYearLevel.reduce((sum, item) => sum + item.count, 0),
-      sqlSummary.enrolled,
+      academicYearPopulation.totalStudents,
     );
     assert.equal(
       analytics.data.approvedNotEnrolledByYearLevel.reduce((sum, item) => sum + item.count, 0),
@@ -728,10 +752,6 @@ test("year-level analytics separate enrolled and approved students and match SQL
     assert.deepEqual(
       analytics.data.approvedNotEnrolledByYearLevel,
       expectedCountsFor("approvedNotEnrolled"),
-    );
-    assert.equal(
-      sqlSummary.enrolled + sqlSummary.approvedNotEnrolled + sqlSummary.activeNotEnrolled,
-      sqlSummary.totalStudents,
     );
   } finally {
     await closeDatabase(database);
@@ -779,15 +799,18 @@ test("year-level analytics separate enrolled and approved students and match SQL
        FROM enrollments e
        JOIN subjectOfferings o ON o.id = e.subjectOfferingId
        JOIN sections sec ON sec.id = o.sectionId
-       WHERE e.status = 'enrolled' AND o.status = 'active'
+       WHERE e.status IN ('enrolled', 'completed')
          AND o.academicYearId = ? AND o.semesterId = ?`,
       [academicContext.academicYearId, academicContext.semesterId],
     );
     historicalContext = await dbGet(
       filterDatabase,
-      `SELECT academicYearId, semesterId
-       FROM subjectOfferings
-       WHERE status = 'active' AND academicYearId != ?
+      `SELECT o.academicYearId, o.semesterId
+       FROM subjectOfferings o
+       JOIN enrollments e ON e.subjectOfferingId = o.id
+       WHERE e.status IN ('enrolled', 'completed')
+         AND o.academicYearId != ?
+       ORDER BY o.academicYearId, o.semesterId
        LIMIT 1`,
       [academicContext.academicYearId],
     );
@@ -799,7 +822,7 @@ test("year-level analytics separate enrolled and approved students and match SQL
        FROM enrollments e
        JOIN subjectOfferings o ON o.id = e.subjectOfferingId
        JOIN sections sec ON sec.id = o.sectionId
-       WHERE e.status = 'enrolled' AND o.status = 'active'
+       WHERE e.status IN ('enrolled', 'completed')
          AND o.academicYearId = ? AND o.semesterId = ?`,
       [historicalContext.academicYearId, historicalContext.semesterId],
     );
@@ -832,7 +855,7 @@ test("year-level analytics separate enrolled and approved students and match SQL
        FROM enrollments e
        JOIN subjectOfferings o ON o.id = e.subjectOfferingId
        JOIN sections sec ON sec.id = o.sectionId
-       WHERE e.status = 'enrolled' AND o.status = 'active'
+       WHERE e.status IN ('enrolled', 'completed')
          AND o.academicYearId = ? AND o.semesterId = ?
          AND sec.programId = ? AND sec.yearLevel = ? AND o.sectionId = ?`,
       [
@@ -903,7 +926,7 @@ test("year-level analytics separate enrolled and approved students and match SQL
               COUNT(DISTINCT e.studentId) AS distinctStudents,
               COUNT(DISTINCT e.id) AS subjectEnrollmentRecords
        FROM academicYears ay
-       LEFT JOIN subjectOfferings o ON o.academicYearId = ay.id AND o.status = 'active'
+       LEFT JOIN subjectOfferings o ON o.academicYearId = ay.id
        LEFT JOIN enrollments e ON e.subjectOfferingId = o.id
          AND e.status IN ('enrolled', 'completed')
          WHERE ay.status = 'active'
@@ -1094,7 +1117,7 @@ test("year-level analytics separate enrolled and approved students and match SQL
           database,
           `SELECT ay.code AS label, COUNT(DISTINCT e.studentId) AS distinctStudents
            FROM academicYears ay
-           LEFT JOIN subjectOfferings o ON o.academicYearId = ay.id AND o.status = 'active'
+           LEFT JOIN subjectOfferings o ON o.academicYearId = ay.id
            LEFT JOIN sections sec ON sec.id = o.sectionId
              AND sec.programId = ? AND sec.yearLevel = ?
            LEFT JOIN enrollments e ON e.subjectOfferingId = o.id
@@ -1127,6 +1150,7 @@ test("year-level analytics separate enrolled and approved students and match SQL
       ({ label }) => label === scopedSection.sectionName,
     )?.count ?? 0,
     sqlScopedEnrollmentTotals.distinctStudents,
+    JSON.stringify({ scopedSection, bySection: filteredAnalytics.data.enrollment.bySection }),
   );
   const gradeAnalytics = await request(
     "GET",

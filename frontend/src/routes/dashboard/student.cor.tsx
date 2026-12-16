@@ -3,13 +3,11 @@ import { useEffect, useState } from "react";
 import { ChevronLeft, ChevronRight, Printer } from "lucide-react";
 import { useAuth } from "@/lib/auth-context";
 import {
+  fetchAcademicHistory,
   fetchAcademicMetadata,
   fetchCor,
-  fetchEnrollments,
-  fetchGrades,
+  type AcademicHistoryEntry,
   type CorData,
-  type GradeEntry,
-  type StudentEnrollment,
 } from "@/lib/api";
 import { StudentBreadcrumb } from "@/components/StudentBreadcrumb";
 import { Button } from "@/components/ui/button";
@@ -19,24 +17,20 @@ export const Route = createFileRoute("/dashboard/student/cor")({
   component: StudentCor,
 });
 
-function displayGradeRemark(remarks: string | undefined, grade: number | undefined): string {
-  const cleanRemarks =
-    typeof remarks === "string"
-      ? remarks
-          .replace(/\bcompleted\s+(?:mock|synthetic|demo|generated)\s+record\b/gi, "")
-          .replace(/\[[^\]\r\n]*(?:synthetic|mock|demo|generated)[^\]\r\n]*\]/gi, "")
-          .trim()
-      : "";
-  if (cleanRemarks) return cleanRemarks;
-  if (grade === undefined) return "No Grade Recorded";
+function displayGradeRemark(remarks: string | undefined, grade: number | null | undefined): string {
+  if (remarks) return remarks;
+  if (grade == null) return "No Grade Recorded";
   return grade >= 75 ? "Passed" : "Failed";
 }
 
 function StudentCor() {
   const { user } = useAuth();
   const [data, setData] = useState<CorData | null>(null);
-  const [enrollments, setEnrollments] = useState<StudentEnrollment[]>([]);
-  const [grades, setGrades] = useState<GradeEntry[]>([]);
+  const [enrollments, setEnrollments] = useState<AcademicHistoryEntry[]>([]);
+  const [historyStudent, setHistoryStudent] = useState<{
+    studentId: string;
+    name: string;
+  } | null>(null);
   const [printMode, setPrintMode] = useState<"period" | "history">("period");
   const [selectedAcademicYearId, setSelectedAcademicYearId] = useState("");
   const [selectedSemesterId, setSelectedSemesterId] = useState("");
@@ -62,6 +56,7 @@ function StudentCor() {
     let active = true;
     setData(null);
     setEnrollments([]);
+    setHistoryStudent(null);
     setSelectedAcademicYearId("");
     setSelectedSemesterId("");
     setError("");
@@ -72,14 +67,12 @@ function StudentCor() {
       };
     }
     setLoading(true);
-    Promise.all([
-      fetchEnrollments({ studentId: user.studentId }),
-      fetchGrades({ studentId: user.studentId }),
-      fetchAcademicMetadata(),
-    ])
-      .then(([result, gradeResult, metadata]) => {
+    Promise.all([fetchAcademicHistory(user.studentId), fetchAcademicMetadata()])
+      .then(([history, metadata]) => {
         if (!active) return;
-        const validEnrollments = result.filter((enrollment) => enrollment.status !== "dropped");
+        const validEnrollments = history.enrollments.filter(
+          (enrollment) => enrollment.status !== "dropped",
+        );
         setAcademicYearOptions(metadata.years.map((year) => ({ id: year.id, label: year.name })));
         setSemesterOptions(
           metadata.semesters.map((semester) => ({
@@ -89,7 +82,7 @@ function StudentCor() {
           })),
         );
         setEnrollments(validEnrollments);
-        setGrades(gradeResult);
+        setHistoryStudent(history.student);
         const availablePeriods = getStudentEnrollmentPeriods(validEnrollments);
         const activePeriods = availablePeriods.filter(
           (period) =>
@@ -356,10 +349,10 @@ function StudentCor() {
               <h2 className="text-lg font-bold text-primary">PIAT</h2>
               <p className="text-sm font-semibold">Academic History</p>
               <p className="mt-1 text-xs">
-                {data.student.name} - {data.student.studentId}
+                {historyStudent?.name} - {historyStudent?.studentId}
               </p>
             </div>
-            {[...allPeriods]
+            {[...periods]
               .sort(
                 (left, right) =>
                   year(left.academicYear) - year(right.academicYear) ||
@@ -372,33 +365,56 @@ function StudentCor() {
                     enrollment.semesterId === period.semesterId &&
                     enrollment.status !== "dropped",
                 );
+                const periodContext = periodEnrollments[0];
+                const periodUnits = periodEnrollments.reduce(
+                  (total, enrollment) => total + Number(enrollment.units || 0),
+                  0,
+                );
                 return (
                   <section key={period.key} className="academic-history-section mb-6">
-                    <h3 className="mb-2 text-sm font-bold">
+                    <h3 className="mb-1 text-sm font-bold">
                       {period.academicYear} - {period.semester}
                     </h3>
-                    <table className="w-full border-collapse text-xs">
+                    <p className="mb-2 text-xs">
+                      Program: {periodContext?.programName || "Not Recorded"} | Year Level:{" "}
+                      {periodContext?.yearLevel || "Not Recorded"}
+                    </p>
+                    <table className="academic-history-table w-full border-collapse text-xs">
+                      <colgroup>
+                        <col style={{ width: "9%" }} />
+                        <col style={{ width: "23%" }} />
+                        <col style={{ width: "6%" }} />
+                        <col style={{ width: "16%" }} />
+                        <col style={{ width: "17%" }} />
+                        <col style={{ width: "10%" }} />
+                        <col style={{ width: "19%" }} />
+                      </colgroup>
                       <thead>
                         <tr className="bg-primary text-white">
                           <th className="border px-2 py-2 text-left">Code</th>
                           <th className="border px-2 py-2 text-left">Description</th>
                           <th className="border px-2 py-2 text-center">Units</th>
+                          <th className="border px-2 py-2 text-left">Instructor</th>
+                          <th className="border px-2 py-2 text-left">Section</th>
                           <th className="border px-2 py-2 text-center">Final Grade</th>
                           <th className="border px-2 py-2 text-left">Remarks</th>
                         </tr>
                       </thead>
                       <tbody>
                         {periodEnrollments.map((enrollment) => {
-                          const grade = grades.find(
-                            (entry) =>
-                              entry.subjectOfferingId === enrollment.subjectOfferingId &&
-                              entry.status !== "draft" &&
-                              (entry.period === "final" || entry.type === "overall"),
-                          );
+                          const grade =
+                            enrollment.gradeStatus && enrollment.gradeStatus !== "draft"
+                              ? enrollment
+                              : null;
                           const remark =
                             enrollment.status === "completed" || grade
-                              ? displayGradeRemark(grade?.remarks, grade?.grade)
+                              ? displayGradeRemark(enrollment.remarks ?? undefined, grade?.grade)
                               : "Pending";
+                          const provenanceMarker =
+                            enrollment.provenanceMarker &&
+                            !enrollment.remarks?.includes(enrollment.provenanceMarker)
+                              ? enrollment.provenanceMarker
+                              : null;
                           return (
                             <tr key={enrollment.id}>
                               <td className="border px-2 py-2">{enrollment.subjectCode || "-"}</td>
@@ -406,15 +422,29 @@ function StudentCor() {
                               <td className="border px-2 py-2 text-center">
                                 {enrollment.units ?? 0}
                               </td>
-                              <td className="border px-2 py-2 text-center">
-                                {grade?.grade !== undefined ? grade.grade.toFixed(2) : "-"}
+                              <td className="border px-2 py-2">
+                                {enrollment.facultyName || "Not Assigned"}
                               </td>
-                              <td className="border px-2 py-2">{remark}</td>
+                              <td className="border px-2 py-2">
+                                {enrollment.sectionName || "Not Assigned"}
+                              </td>
+                              <td className="border px-2 py-2 text-center">
+                                {grade?.grade != null ? grade.grade.toFixed(2) : "-"}
+                              </td>
+                              <td className="border px-2 py-2">
+                                {remark}
+                                {provenanceMarker && (
+                                  <div className="mt-1 text-slate-600">
+                                    Provenance: {provenanceMarker}
+                                  </div>
+                                )}
+                              </td>
                             </tr>
                           );
                         })}
                       </tbody>
                     </table>
+                    <p className="mt-1 text-right text-xs font-bold">Total Units: {periodUnits}</p>
                   </section>
                 );
               })}
