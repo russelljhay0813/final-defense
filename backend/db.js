@@ -715,6 +715,8 @@ export async function initDb(db) {
   if (db instanceof PostgresDatabase) {
     await ensureStudentYearLevelSchema(db);
     await ensureStudentRequestSchema(db);
+    await run(db, 'ALTER TABLE curriculum ADD COLUMN IF NOT EXISTS "classification" TEXT');
+    await run(db, 'ALTER TABLE enrollments ADD COLUMN IF NOT EXISTS "classification" TEXT');
     await assertPostgresSchema(db);
     return;
   }
@@ -939,11 +941,13 @@ export async function initDb(db) {
       yearLevel TEXT NOT NULL,
       semester TEXT NOT NULL,  -- e.g., '1st Semester', '2nd Semester', 'Summer'
       subjectId TEXT NOT NULL,
+      classification TEXT,
       FOREIGN KEY (programId) REFERENCES programs(id) ON DELETE CASCADE,
       FOREIGN KEY (subjectId) REFERENCES subjects(id) ON DELETE CASCADE,
       UNIQUE(programId, yearLevel, semester, subjectId)
     )`,
   );
+  await addColumnIfMissing(db, "curriculum", "classification", "TEXT");
   await run(
     db,
     `DELETE FROM curriculum
@@ -984,11 +988,13 @@ export async function initDb(db) {
       subjectOfferingId TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'enrolled' CHECK(status IN ('enrolled', 'dropped', 'completed')),
       enrolledAt INTEGER NOT NULL,
+      classification TEXT,
       FOREIGN KEY (studentId) REFERENCES students(id) ON DELETE CASCADE,
       FOREIGN KEY (subjectOfferingId) REFERENCES subjectOfferings(id) ON DELETE CASCADE,
       UNIQUE(studentId, subjectOfferingId)
     )`,
   );
+  await addColumnIfMissing(db, "enrollments", "classification", "TEXT");
 
   // Grades
   await run(

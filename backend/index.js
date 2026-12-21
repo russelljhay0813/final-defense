@@ -61,6 +61,36 @@ function getCurriculumSemesterLabels(semester) {
   return [semester];
 }
 
+function curriculumSemesterMatchSql(curriculumAlias, semesterAlias) {
+  return `(
+    ${curriculumAlias}.semester = ${semesterAlias}.name
+    OR ${curriculumAlias}.semester = ${semesterAlias}.code
+    OR (${semesterAlias}.sequence = 1 AND ${curriculumAlias}.semester IN ('1st Semester', 'First Semester'))
+    OR (${semesterAlias}.sequence = 2 AND ${curriculumAlias}.semester IN ('2nd Semester', 'Second Semester'))
+    OR (${semesterAlias}.sequence = 3 AND ${curriculumAlias}.semester IN ('Summer', 'Summer Term'))
+  )`;
+}
+
+async function getOfferingCurriculumClassification(offeringId) {
+  const row = await get(
+    db,
+    `SELECT (
+       SELECT c.classification
+       FROM curriculum c
+       WHERE c.programId = sec.programId AND c.yearLevel = sec.yearLevel
+         AND c.subjectId = o.subjectId
+         AND ${curriculumSemesterMatchSql("c", "sem")}
+       LIMIT 1
+     ) AS classification
+     FROM subjectOfferings o
+     JOIN sections sec ON sec.id = o.sectionId
+     JOIN semesters sem ON sem.id = o.semesterId
+     WHERE o.id = ?`,
+    [offeringId],
+  );
+  return row?.classification ?? null;
+}
+
 async function getEnrollmentPlan(
   studentUuid,
   programId,
@@ -100,6 +130,11 @@ async function getEnrollmentPlan(
             s.code AS subjectCode, s.title AS subjectTitle, s.units,
             o.schedule, o.room, o.facultyId, o.status,
             ay.code AS academicYear, sem.name AS semester,
+            (SELECT c.classification FROM curriculum c
+             WHERE c.programId = sec.programId AND c.yearLevel = sec.yearLevel
+               AND c.subjectId = o.subjectId
+               AND ${curriculumSemesterMatchSql("c", "sem")}
+             LIMIT 1) AS classification,
             u.firstName || ' ' || u.lastName AS facultyName
      FROM subjectOfferings o
      JOIN sections sec ON sec.id = o.sectionId
@@ -308,10 +343,13 @@ async function autoEnrollStudent(studentId, registration) {
       [student.id, offering.id],
     );
     if (!existing) {
+      const classification = await getOfferingCurriculumClassification(offering.id);
       await run(
         db,
-        "INSERT INTO enrollments (id, studentId, subjectOfferingId, status, enrolledAt) VALUES (?, ?, ?, 'enrolled', ?)",
-        [crypto.randomUUID(), student.id, offering.id, Date.now()],
+        `INSERT INTO enrollments
+         (id, studentId, subjectOfferingId, status, enrolledAt, classification)
+         VALUES (?, ?, ?, 'enrolled', ?, ?)`,
+        [crypto.randomUUID(), student.id, offering.id, Date.now(), classification],
       );
       created += 1;
     }
@@ -3411,6 +3449,7 @@ app.get(
        sem.id AS semesterId,
        sec.yearLevel,
       p.name AS programName,
+       e.classification AS classification,
        sec.name AS sectionName,
        o.schedule,
        o.room,
@@ -3451,6 +3490,7 @@ app.get(
               a.code AS academicYear, a.id AS academicYearId,
               sem.name AS semester, sem.id AS semesterId,
               sec.yearLevel, p.name AS programName, sec.name AS sectionName,
+              e.classification AS classification,
               u.firstName || ' ' || u.lastName AS facultyName,
               o.schedule, o.room,
               g.grade, g.gradeStatus, g.gradePeriod, g.remarks,
@@ -3565,6 +3605,7 @@ app.get(
       db,
       `SELECT e.id AS enrollmentId,
               sub.id AS subjectId, sub.code AS subjectCode, sub.title AS subjectTitle, sub.units,
+              e.classification AS classification,
               o.schedule, o.room,
               sec.name AS sectionName,
               u.firstName || ' ' || u.lastName AS facultyName,
@@ -3763,16 +3804,20 @@ app.post(
           subjectOfferingId: off.id,
           status: "enrolled",
           enrolledAt: Date.now(),
+          classification: await getOfferingCurriculumClassification(off.id),
         };
         await run(
           db,
-          `INSERT INTO enrollments (id, studentId, subjectOfferingId, status, enrolledAt) VALUES (?, ?, ?, ?, ?)`,
+          `INSERT INTO enrollments
+           (id, studentId, subjectOfferingId, status, enrolledAt, classification)
+           VALUES (?, ?, ?, ?, ?, ?)`,
           [
             enrollment.id,
             enrollment.studentId,
             enrollment.subjectOfferingId,
             enrollment.status,
             enrollment.enrolledAt,
+            enrollment.classification,
           ],
         );
         created.push(enrollment);
@@ -4851,6 +4896,18 @@ app.get("/api/curriculum", async (req, res) => {
   const programName = req.query.program ? String(req.query.program) : null;
   const yearLevel = req.query.yearLevel ? String(req.query.yearLevel) : null;
   const semester = req.query.semester ? String(req.query.semester) : null;
+  const requestedClassification = req.query.classification
+    ? String(req.query.classification)
+    : null;
+  if (
+    requestedClassification &&
+    !["All", "Major", "Minor", "Unclassified"].includes(requestedClassification)
+  ) {
+    return res.status(400).json({
+      error: "Classification must be All, Major, Minor, or Unclassified",
+    });
+  }
+  const classification = requestedClassification === "All" ? null : requestedClassification;
   const search = req.query.search ? String(req.query.search).trim().toLowerCase() : null;
   let where = "1=1";
   const params = [];
@@ -4869,13 +4926,21 @@ app.get("/api/curriculum", async (req, res) => {
     where += " AND c.semester = ?";
     params.push(semester);
   }
+  if (classification) {
+    if (classification === "Unclassified") {
+      where += " AND c.classification IS NULL";
+    } else {
+      where += " AND c.classification = ?";
+      params.push(classification);
+    }
+  }
   if (search) {
     where += " AND (LOWER(s.code) LIKE ? OR LOWER(s.title) LIKE ?)";
     params.push(`%${search}%`, `%${search}%`);
   }
   const rows = await all(
     db,
-    `SELECT c.id, c.programId, c.yearLevel, c.semester, c.subjectId,
+    `SELECT c.id, c.programId, c.yearLevel, c.semester, c.subjectId, c.classification,
             s.code AS subjectCode, s.title AS subjectTitle, s.units,
             p.name AS programName
      FROM curriculum c
@@ -4896,9 +4961,13 @@ app.post(
     yearLevel: { required: true },
     semester: { required: true },
     subjectId: { required: true },
+    classification: { required: true },
   }),
   async (req, res) => {
-    const { programId, yearLevel, semester, subjectId } = req.body;
+    const { programId, yearLevel, semester, subjectId, classification } = req.body;
+    if (!["Major", "Minor"].includes(classification)) {
+      return res.status(400).json({ error: "Classification must be Major or Minor" });
+    }
     const program = await get(db, "SELECT id, name FROM programs WHERE id = ?", [programId]);
     if (!program) return res.status(404).json({ error: "Program not found" });
     if (!isValidYearLevel(program.name, yearLevel)) {
@@ -4931,8 +5000,9 @@ app.post(
     const id = crypto.randomUUID();
     await run(
       db,
-      `INSERT INTO curriculum (id, programId, yearLevel, semester, subjectId) VALUES (?, ?, ?, ?, ?)`,
-      [id, programId, yearLevel, semester, subjectId],
+      `INSERT INTO curriculum (id, programId, yearLevel, semester, subjectId, classification)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [id, programId, yearLevel, semester, subjectId, classification],
     );
     const created = await get(
       db,
@@ -4954,6 +5024,104 @@ app.post(
   },
 );
 
+app.post(
+  "/api/curriculum/bulk",
+  requireRole("admin", "registrar"),
+  validateBody({
+    programId: { required: true },
+    yearLevel: { required: true },
+    semester: { required: true },
+    subjectIds: { required: true, type: "array" },
+    classification: { required: true },
+  }),
+  async (req, res) => {
+    const { programId, yearLevel, semester, subjectIds, classification } = req.body;
+    if (!Array.isArray(subjectIds) || subjectIds.length === 0) {
+      return res.status(400).json({ error: "Select at least one subject" });
+    }
+    if (subjectIds.some((subjectId) => typeof subjectId !== "string" || !subjectId.trim())) {
+      return res.status(400).json({ error: "Every subject ID must be a non-empty string" });
+    }
+    if (new Set(subjectIds).size !== subjectIds.length) {
+      return res.status(400).json({ error: "Duplicate subjects are not allowed in a batch" });
+    }
+    if (!["Major", "Minor"].includes(classification)) {
+      return res.status(400).json({ error: "Classification must be Major or Minor" });
+    }
+
+    const result = await withTransaction(db, async () => {
+      const program = await get(db, "SELECT id, name FROM programs WHERE id = ?", [programId]);
+      if (!program) return { status: 404, error: "Program not found" };
+      if (!isValidYearLevel(program.name, yearLevel)) {
+        return {
+          status: 400,
+          error: `${program.name} accepts only: ${getValidYearLevels(program.name).join(", ")}`,
+        };
+      }
+
+      const semesterRecord = await get(
+        db,
+        "SELECT id FROM semesters WHERE name = ? OR code = ? LIMIT 1",
+        [semester, semester],
+      );
+      const validSemester =
+        semesterRecord ||
+        ["1st Semester", "2nd Semester", "Summer", "First Semester", "Second Semester"].includes(
+          semester,
+        );
+      if (!validSemester) return { status: 400, error: "Invalid semester value" };
+
+      for (const subjectId of subjectIds) {
+        const subject = await get(db, "SELECT id FROM subjects WHERE id = ?", [subjectId]);
+        if (!subject) return { status: 404, error: "Subject not found" };
+
+        const existing = await get(
+          db,
+          `SELECT id FROM curriculum
+           WHERE programId = ? AND yearLevel = ? AND semester = ? AND subjectId = ?`,
+          [programId, yearLevel, semester, subjectId],
+        );
+        if (existing) return { status: 400, error: "Subject already in curriculum" };
+      }
+
+      const createdItems = [];
+      for (const subjectId of subjectIds) {
+        const id = crypto.randomUUID();
+        await run(
+          db,
+          `INSERT INTO curriculum (id, programId, yearLevel, semester, subjectId, classification)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          [id, programId, yearLevel, semester, subjectId, classification],
+        );
+        createdItems.push(
+          await get(
+            db,
+            `SELECT c.*, s.code AS subjectCode, s.title AS subjectTitle, s.units,
+                    p.name AS programName
+             FROM curriculum c
+             JOIN subjects s ON s.id = c.subjectId
+             JOIN programs p ON p.id = c.programId
+             WHERE c.id = ?`,
+            [id],
+          ),
+        );
+      }
+
+      await createActivityLog(
+        req.userContext?.userId || "system",
+        req.userContext?.role || "system",
+        "Created curriculum entries",
+        `${programId} / ${subjectIds.length} subjects`,
+        req.userContext?.role || "system",
+      );
+      return { status: 201, data: createdItems };
+    });
+
+    if (result.error) return res.status(result.status).json({ error: result.error });
+    res.status(201).json(result.data);
+  },
+);
+
 app.put(
   "/api/curriculum/:id",
   requireRole("admin", "registrar"),
@@ -4962,12 +5130,16 @@ app.put(
     yearLevel: { required: true },
     semester: { required: true },
     subjectId: { required: true },
+    classification: { required: true },
   }),
   async (req, res) => {
     const current = await get(db, "SELECT * FROM curriculum WHERE id = ?", [req.params.id]);
     if (!current) return res.status(404).json({ error: "Curriculum entry not found" });
 
-    const { programId, yearLevel, semester, subjectId } = req.body;
+    const { programId, yearLevel, semester, subjectId, classification } = req.body;
+    if (!["Major", "Minor"].includes(classification)) {
+      return res.status(400).json({ error: "Classification must be Major or Minor" });
+    }
     const program = await get(db, "SELECT id, name FROM programs WHERE id = ?", [programId]);
     if (!program) return res.status(404).json({ error: "Program not found" });
     if (!isValidYearLevel(program.name, yearLevel)) {
@@ -5001,8 +5173,10 @@ app.put(
 
     await run(
       db,
-      `UPDATE curriculum SET programId = ?, yearLevel = ?, semester = ?, subjectId = ? WHERE id = ?`,
-      [programId, yearLevel, semester, subjectId, req.params.id],
+      `UPDATE curriculum
+       SET programId = ?, yearLevel = ?, semester = ?, subjectId = ?, classification = ?
+       WHERE id = ?`,
+      [programId, yearLevel, semester, subjectId, classification, req.params.id],
     );
     const updated = await get(
       db,
@@ -5026,6 +5200,23 @@ app.put(
 );
 
 app.delete("/api/curriculum/:id", requireRole("admin", "registrar"), async (req, res) => {
+  const current = await get(db, "SELECT * FROM curriculum WHERE id = ?", [req.params.id]);
+  if (!current) return res.status(404).json({ error: "Curriculum entry not found" });
+  const academicRecords = await get(
+    db,
+    `SELECT e.id
+     FROM enrollments e
+     JOIN subjectOfferings o ON o.id = e.subjectOfferingId
+     JOIN sections sec ON sec.id = o.sectionId
+     WHERE sec.programId = ? AND sec.yearLevel = ? AND o.subjectId = ?
+     LIMIT 1`,
+    [current.programId, current.yearLevel, current.subjectId],
+  );
+  if (academicRecords) {
+    return res.status(409).json({
+      error: "This curriculum entry has enrollment history and cannot be removed.",
+    });
+  }
   await run(db, "DELETE FROM curriculum WHERE id = ?", [req.params.id]);
   await createActivityLog(
     req.userContext?.userId || "system",
@@ -5174,11 +5365,13 @@ app.post("/api/students/reenroll/bulk", requireRole("admin", "registrar"), async
             [student.id, offering.id],
           );
           if (!existing) {
+            const classification = await getOfferingCurriculumClassification(offering.id);
             await run(
               db,
-              `INSERT INTO enrollments (id, studentId, subjectOfferingId, status, enrolledAt)
-                 VALUES (?, ?, ?, 'enrolled', ?)`,
-              [crypto.randomUUID(), student.id, offering.id, Date.now()],
+              `INSERT INTO enrollments
+               (id, studentId, subjectOfferingId, status, enrolledAt, classification)
+               VALUES (?, ?, ?, 'enrolled', ?, ?)`,
+              [crypto.randomUUID(), student.id, offering.id, Date.now(), classification],
             );
             created += 1;
           }
@@ -5357,11 +5550,13 @@ app.post(
           [student.id, offering.id],
         );
         if (!existing) {
+          const classification = await getOfferingCurriculumClassification(offering.id);
           await run(
             db,
-            `INSERT INTO enrollments (id, studentId, subjectOfferingId, status, enrolledAt)
-             VALUES (?, ?, ?, 'enrolled', ?)`,
-            [crypto.randomUUID(), student.id, offering.id, Date.now()],
+            `INSERT INTO enrollments
+             (id, studentId, subjectOfferingId, status, enrolledAt, classification)
+             VALUES (?, ?, ?, 'enrolled', ?, ?)`,
+            [crypto.randomUUID(), student.id, offering.id, Date.now(), classification],
           );
           enrollmentsCreated += 1;
         }
@@ -5489,7 +5684,7 @@ app.put("/api/programs/:id", requireRole("admin", "registrar"), async (req, res)
   res.json(updated);
 });
 
-app.delete("/api/programs/:id", requireRole("admin"), async (req, res) => {
+app.delete("/api/programs/:id", requireRole("admin", "registrar"), async (req, res) => {
   const { id } = req.params;
   const existing = await get(db, "SELECT id, name, status FROM programs WHERE id = ?", [id]);
   if (!existing) return res.status(404).json({ error: "Program not found" });
@@ -5523,7 +5718,7 @@ app.delete("/api/programs/:id", requireRole("admin"), async (req, res) => {
   res.json({ deleted: true, id });
 });
 
-app.patch("/api/programs/:id/archive", requireRole("admin"), async (req, res) => {
+app.patch("/api/programs/:id/archive", requireRole("admin", "registrar"), async (req, res) => {
   const { id } = req.params;
   const existing = await get(db, "SELECT id, name, status FROM programs WHERE id = ?", [id]);
   if (!existing) return res.status(404).json({ error: "Program not found" });
@@ -7077,7 +7272,7 @@ app.get("/api/reports/students", requireJwtRole("admin", "registrar"), async (_r
 app.get("/api/reports/curriculum", requireJwtRole("admin", "registrar"), async (_req, res) => {
   const rows = await all(
     db,
-    `SELECT c.id, p.name AS programName, c.yearLevel, c.semester,
+    `SELECT c.id, p.name AS programName, c.yearLevel, c.semester, c.classification,
             s.code AS subjectCode, s.title AS subjectTitle, s.units
      FROM curriculum c
      JOIN programs p ON p.id = c.programId

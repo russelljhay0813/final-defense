@@ -58,9 +58,17 @@ interface AcademicRecordDisplayRow {
   id: string;
   subjectCode: string;
   subjectTitle: string;
+  classification: "Major" | "Minor" | null;
   academicPeriod: string;
   grade: GradeEntry | null;
   status: string;
+}
+
+function gradeOutcome(row: AcademicRecordDisplayRow): "Passed" | "Failed" | "No grade" | "Invalid" {
+  const grade = row.grade?.grade;
+  if (grade === null || grade === undefined) return "No grade";
+  if (grade < 0 || grade > 100) return "Invalid";
+  return grade >= 75 ? "Passed" : "Failed";
 }
 
 function buildAcademicRecordRows(
@@ -86,6 +94,7 @@ function buildAcademicRecordRows(
     const row = {
       subjectCode: enrollment.subjectCode || offering?.subjectCode || "—",
       subjectTitle: enrollment.subjectTitle || offering?.subjectTitle || "Unknown",
+      classification: enrollment.classification || null,
       academicPeriod: academicPeriod || "—",
     };
 
@@ -116,6 +125,7 @@ function buildAcademicRecordRows(
         id: grade.id,
         subjectCode: grade.subjectCode || offering?.subjectCode || "—",
         subjectTitle: grade.subjectTitle || offering?.subjectTitle || "Unknown",
+        classification: null,
         academicPeriod: "—",
         grade,
         status: grade.status || "unknown",
@@ -641,6 +651,9 @@ function RegistrarRecords() {
                         Title
                       </th>
                       <th className="px-4 py-2 text-left font-medium text-muted-foreground">
+                        Classification
+                      </th>
+                      <th className="px-4 py-2 text-left font-medium text-muted-foreground">
                         Academic Period
                       </th>
                       <th className="px-4 py-2 text-left font-medium text-muted-foreground">
@@ -658,22 +671,36 @@ function RegistrarRecords() {
                           {row.subjectCode}
                         </td>
                         <td className="px-4 py-2 text-foreground">{row.subjectTitle}</td>
+                        <td className="px-4 py-2 text-foreground">
+                          {row.classification || "Unclassified"}
+                        </td>
                         <td className="px-4 py-2 text-foreground">{row.academicPeriod}</td>
                         <td className="px-4 py-2 font-medium text-foreground">
                           {row.grade?.grade ?? "—"}
                         </td>
                         <td className="px-4 py-2">
-                          <span
-                            className={`rounded-full px-2 py-0.5 text-xs font-medium ${row.status === "finalized" ? "bg-success/10 text-success" : row.status === "submitted" ? "bg-accent/10 text-accent" : "bg-warning/10 text-warning"}`}
-                          >
-                            {row.status}
-                          </span>
+                          {(() => {
+                            const outcome = gradeOutcome(row);
+                            return (
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-xs font-medium ${
+                                  outcome === "Passed"
+                                    ? "bg-success/10 text-success"
+                                    : outcome === "Failed"
+                                      ? "bg-destructive/10 text-destructive"
+                                      : "bg-warning/10 text-warning"
+                                }`}
+                              >
+                                {outcome}
+                              </span>
+                            );
+                          })()}
                         </td>
                       </tr>
                     ))}
                     {academicRecordRows.length === 0 && (
                       <tr>
-                        <td colSpan={5} className="px-4 py-6 text-center text-muted-foreground">
+                        <td colSpan={6} className="px-4 py-6 text-center text-muted-foreground">
                           No enrollment or grade records yet
                         </td>
                       </tr>

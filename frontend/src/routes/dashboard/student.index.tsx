@@ -1008,7 +1008,13 @@ function StudentDashboard() {
                     </p>
                     <p>
                       <span className="font-medium text-foreground">Current Grade Status:</span>{" "}
-                      {finalizedGrade === null ? "Pending" : `${finalizedGrade}`}
+                      {finalizedGrade === null
+                        ? "Pending"
+                        : finalizedGrade < 0 || finalizedGrade > 100
+                          ? "Invalid"
+                          : finalizedGrade >= 75
+                            ? "Passed"
+                            : "Failed"}
                     </p>
                   </div>
                 </div>

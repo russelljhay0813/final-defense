@@ -268,10 +268,10 @@ function RegistrarReports() {
           (csv += `${csvEscape(s.studentId)},${csvEscape(`${s.firstName} ${s.lastName}`)},${csvEscape(s.program)},${csvEscape(s.yearLevel)},${csvEscape(s.semester)}\n`),
       );
     } else if (reportType === "curriculum") {
-      csv = "Program,Year,Semester,Subject Code,Title,Units\n";
+      csv = "Program,Year,Semester,Subject Code,Title,Units,Classification\n";
       curriculumData.forEach(
         (s) =>
-          (csv += `${csvEscape(s.programName)},${csvEscape(s.yearLevel)},${csvEscape(s.semester)},${csvEscape(s.subjectCode)},${csvEscape(s.subjectTitle)},${csvEscape(s.units)}\n`),
+          (csv += `${csvEscape(s.programName)},${csvEscape(s.yearLevel)},${csvEscape(s.semester)},${csvEscape(s.subjectCode)},${csvEscape(s.subjectTitle)},${csvEscape(s.units)},${csvEscape(s.classification || "Unclassified")}\n`),
       );
     }
     const blob = new Blob([csv], { type: "text/csv" });
@@ -762,6 +762,9 @@ function RegistrarReports() {
                 </th>
                 <th className="px-4 py-3 text-left font-medium text-muted-foreground">Title</th>
                 <th className="px-4 py-3 text-left font-medium text-muted-foreground">Units</th>
+                <th className="px-4 py-3 text-left font-medium text-muted-foreground">
+                  Classification
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -779,6 +782,9 @@ function RegistrarReports() {
                   <td className="px-4 py-3 font-mono text-xs text-foreground">{s.subjectCode}</td>
                   <td className="px-4 py-3 text-foreground">{s.subjectTitle}</td>
                   <td className="px-4 py-3 text-muted-foreground">{s.units}</td>
+                  <td className="px-4 py-3 text-muted-foreground">
+                    {s.classification || "Unclassified"}
+                  </td>
                 </motion.tr>
               ))}
             </tbody>

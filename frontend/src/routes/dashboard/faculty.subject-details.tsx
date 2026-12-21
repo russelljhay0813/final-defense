@@ -192,17 +192,18 @@ function SubjectDetailsPage() {
         row.periodResults.final?.toFixed(2) ?? "Missing",
         row.finalGrade?.toFixed(2) ?? "Missing",
         row.remarks,
-        row.finalized ? "Finalized" : "Incomplete",
+        !row.finalized || row.finalGrade === null
+          ? "Incomplete"
+          : row.finalGrade >= data.passingThreshold
+            ? "Passed"
+            : "Failed",
       ].map((value) => String(value));
 
       const wrappedValues = values.map((value, index) => {
         const width = columns[index][1] - 8;
         return pdf.splitTextToSize(value, width) as string[];
       });
-      const rowHeight = Math.max(
-        18,
-        ...wrappedValues.map((lines) => lines.length * 9 + 8),
-      );
+      const rowHeight = Math.max(18, ...wrappedValues.map((lines) => lines.length * 9 + 8));
 
       if (y + rowHeight > pageHeight - 42) {
         pdf.addPage();
@@ -286,7 +287,11 @@ function SubjectDetailsPage() {
           row.periodResults.final,
           row.finalGrade,
           row.remarks,
-          row.finalized ? "Finalized" : "Incomplete",
+          !row.finalized || row.finalGrade === null
+            ? "Incomplete"
+            : row.finalGrade >= data.passingThreshold
+              ? "Passed"
+              : "Failed",
           data.passingThreshold,
         ]),
       ];
@@ -367,7 +372,11 @@ function SubjectDetailsPage() {
                 row.periodResults.final?.toFixed(2) ?? "Missing",
                 row.finalGrade?.toFixed(2) ?? "Missing",
                 row.remarks,
-                row.finalized ? "Finalized" : "Incomplete",
+                !row.finalized || row.finalGrade === null
+                  ? "Incomplete"
+                  : row.finalGrade >= data.passingThreshold
+                    ? "Passed"
+                    : "Failed",
               ].map((value) => new TableCell({ children: [new Paragraph(String(value))] })),
             }),
         ),
@@ -389,7 +398,9 @@ function SubjectDetailsPage() {
               ],
             }),
             new Paragraph(`Faculty: ${data.offering.facultyName || "-"}`),
-            new Paragraph(`${data.offering.subjectCode} - ${cleanExportText(data.offering.subjectTitle)}`),
+            new Paragraph(
+              `${data.offering.subjectCode} - ${cleanExportText(data.offering.subjectTitle)}`,
+            ),
             new Paragraph(
               `${data.offering.academicYear} | ${data.offering.semester} | ${cleanExportText(data.offering.programName) || "-"} | ${cleanExportText(data.offering.sectionName) || "-"}`,
             ),

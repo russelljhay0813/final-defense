@@ -89,7 +89,7 @@ function StudentGrades() {
 
       <div className="overflow-hidden rounded-lg border bg-card">
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[760px] border-collapse text-xs">
+          <table className="w-full min-w-[840px] border-collapse text-xs">
             <thead className="bg-primary text-center text-[13px] font-semibold text-primary-foreground">
               <tr>
                 <th rowSpan={2} className="px-4 py-3">
@@ -100,6 +100,9 @@ function StudentGrades() {
                 </th>
                 <th rowSpan={2} className="px-4 py-3 text-left">
                   Description
+                </th>
+                <th rowSpan={2} className="px-4 py-3 text-left">
+                  Classification
                 </th>
                 <th colSpan={2} className="px-4 pb-1 pt-2">
                   Grades
@@ -116,13 +119,13 @@ function StudentGrades() {
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-12 text-center text-sm text-muted-foreground">
+                  <td colSpan={7} className="px-4 py-12 text-center text-sm text-muted-foreground">
                     Loading grades...
                   </td>
                 </tr>
               ) : terms.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-12 text-center text-sm text-muted-foreground">
+                  <td colSpan={7} className="px-4 py-12 text-center text-sm text-muted-foreground">
                     No subject enrollments are available to display.
                   </td>
                 </tr>
@@ -130,7 +133,7 @@ function StudentGrades() {
                 terms.map((term) => (
                   <Fragment key={term.key}>
                     <tr className="bg-primary/10 text-primary">
-                      <td colSpan={6} className="px-4 py-2 italic">
+                      <td colSpan={7} className="px-4 py-2 italic">
                         {studentEnrollmentTermLabel(term)}
                       </td>
                     </tr>
@@ -144,6 +147,9 @@ function StudentGrades() {
                           </td>
                           <td className="max-w-[420px] truncate px-4 py-3">
                             {enrollment.subjectTitle || "—"}
+                          </td>
+                          <td className="px-4 py-3 text-left">
+                            {enrollment.classification || "Unclassified"}
                           </td>
                           <td className="px-4 py-3 text-center">
                             {grade?.grade != null ? grade.grade.toFixed(2) : "--"}

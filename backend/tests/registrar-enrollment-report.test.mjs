@@ -386,6 +386,8 @@ async function insertAcademicFixtures(db) {
     programZeroName,
     inactiveProgramName,
     studentNumber: studentNumbers[0],
+    newStudentNumber: studentNumbers[6],
+    subjectId: subject.id,
     currentOfferingId: `${prefix}-offering-0`,
     studentUserId: userIds[0],
     currentYearCode: currentYear.code,
@@ -690,6 +692,303 @@ test("report authorization remains limited to administrators and registrars", as
   }
 });
 
+test("registrars can delete and archive programs while students cannot", async () => {
+  const createProgram = (name) => request("/api/programs", registrarToken, "POST", { name });
+  const deletable = await createProgram(`Delete Program ${crypto.randomUUID()}`);
+  const archivable = await createProgram(`Archive Program ${crypto.randomUUID()}`);
+  const protectedProgram = await createProgram(`Protected Program ${crypto.randomUUID()}`);
+
+  assert.equal(deletable.status, 201, JSON.stringify(deletable.data));
+  assert.equal(archivable.status, 201, JSON.stringify(archivable.data));
+  assert.equal(protectedProgram.status, 201, JSON.stringify(protectedProgram.data));
+
+  const deleted = await request(`/api/programs/${deletable.data.id}`, registrarToken, "DELETE");
+  assert.equal(deleted.status, 200, JSON.stringify(deleted.data));
+  assert.equal(deleted.data.deleted, true);
+
+  const archived = await request(
+    `/api/programs/${archivable.data.id}/archive`,
+    registrarToken,
+    "PATCH",
+  );
+  assert.equal(archived.status, 200, JSON.stringify(archived.data));
+  assert.equal(archived.data.status, "archived");
+
+  assert.equal(
+    (await request(`/api/programs/${protectedProgram.data.id}`, studentToken, "DELETE")).status,
+    403,
+  );
+  assert.equal(
+    (await request(`/api/programs/${protectedProgram.data.id}/archive`, studentToken, "PATCH"))
+      .status,
+    403,
+  );
+});
+
+test("curriculum classifications are required, program-specific, filterable, and editable", async () => {
+  const db = openTestDatabase();
+  const id = crypto.randomUUID();
+  const subjectId = crypto.randomUUID();
+  const code = `CLASS-${id.slice(0, 8)}`;
+  await dbRun(db, "INSERT INTO subjects (id, code, title, units) VALUES (?, ?, ?, ?)", [
+    subjectId,
+    code,
+    "Classification test subject",
+    3,
+  ]);
+  await closeDatabase(db);
+
+  const payload = {
+    yearLevel: "1st Year",
+    semester: "1st Semester",
+    subjectId,
+  };
+  const missing = await request("/api/curriculum", registrarToken, "POST", {
+    ...payload,
+    programId: fixture.programAId,
+  });
+  assert.equal(missing.status, 400);
+
+  const invalid = await request("/api/curriculum", registrarToken, "POST", {
+    ...payload,
+    programId: fixture.programAId,
+    classification: "Core",
+  });
+  assert.equal(invalid.status, 400);
+
+  const createdProgram = await request("/api/programs", registrarToken, "POST", {
+    name: `Classification Program ${id}`,
+  });
+  assert.equal(createdProgram.status, 201, JSON.stringify(createdProgram.data));
+  const minorSubjectId = crypto.randomUUID();
+  const minorSubjectDb = openTestDatabase();
+  await dbRun(minorSubjectDb, "INSERT INTO subjects (id, code, title, units) VALUES (?, ?, ?, ?)", [
+    minorSubjectId,
+    `CLASS-MINOR-${id.slice(0, 8)}`,
+    "Minor classification test subject",
+    3,
+  ]);
+  await closeDatabase(minorSubjectDb);
+  const createdProgramMajor = await request("/api/curriculum", registrarToken, "POST", {
+    ...payload,
+    programId: createdProgram.data.id,
+    classification: "Major",
+  });
+  const createdProgramMinor = await request("/api/curriculum", registrarToken, "POST", {
+    ...payload,
+    subjectId: minorSubjectId,
+    programId: createdProgram.data.id,
+    classification: "Minor",
+  });
+  assert.equal(createdProgramMajor.status, 201);
+  assert.equal(createdProgramMinor.status, 201);
+  assert.equal(createdProgramMajor.data.classification, "Major");
+  assert.equal(createdProgramMinor.data.classification, "Minor");
+
+  const major = await request("/api/curriculum", registrarToken, "POST", {
+    ...payload,
+    programId: fixture.programAId,
+    classification: "Major",
+  });
+  const minor = await request("/api/curriculum", registrarToken, "POST", {
+    ...payload,
+    programId: fixture.programBId,
+    classification: "Minor",
+  });
+  assert.equal(major.status, 201, JSON.stringify(major.data));
+  assert.equal(minor.status, 201, JSON.stringify(minor.data));
+  assert.equal(major.data.classification, "Major");
+  assert.equal(minor.data.classification, "Minor");
+
+  const majorFilter = await request(
+    `/api/curriculum?programId=${fixture.programAId}&classification=Major`,
+    registrarToken,
+  );
+  const minorFilter = await request(
+    `/api/curriculum?programId=${fixture.programBId}&classification=Minor`,
+    registrarToken,
+  );
+  assert.equal(majorFilter.status, 200);
+  assert.deepEqual(
+    majorFilter.data.map((item) => item.id),
+    [major.data.id],
+  );
+  assert.equal(minorFilter.status, 200);
+  assert.deepEqual(
+    minorFilter.data.map((item) => item.id),
+    [minor.data.id],
+  );
+
+  const edited = await request(`/api/curriculum/${major.data.id}`, registrarToken, "PUT", {
+    ...payload,
+    programId: fixture.programAId,
+    classification: "Minor",
+  });
+  assert.equal(edited.status, 200, JSON.stringify(edited.data));
+  assert.equal(edited.data.classification, "Minor");
+
+  const report = await request("/api/reports/curriculum", registrarToken);
+  assert.equal(report.status, 200);
+  assert.equal(report.data.find((item) => item.id === major.data.id)?.classification, "Minor");
+
+  const legacySubjectId = crypto.randomUUID();
+  const legacyCurriculumId = crypto.randomUUID();
+  const legacyDb = openTestDatabase();
+  await dbRun(legacyDb, "INSERT INTO subjects (id, code, title, units) VALUES (?, ?, ?, ?)", [
+    legacySubjectId,
+    `LEGACY-${id.slice(0, 8)}`,
+    "Unclassified test subject",
+    3,
+  ]);
+  await dbRun(
+    legacyDb,
+    `INSERT INTO curriculum (id, programId, yearLevel, semester, subjectId)
+     VALUES (?, ?, ?, ?, ?)`,
+    [legacyCurriculumId, fixture.programBId, "1st Year", "1st Semester", legacySubjectId],
+  );
+  await closeDatabase(legacyDb);
+  const legacy = await request(`/api/curriculum?programId=${fixture.programBId}`, registrarToken);
+  assert.equal(legacy.data.find((item) => item.id === legacyCurriculumId)?.classification, null);
+  const unclassifiedFilter = await request(
+    `/api/curriculum?programId=${fixture.programBId}&classification=Unclassified`,
+    registrarToken,
+  );
+  assert.ok(unclassifiedFilter.data.some((item) => item.id === legacyCurriculumId));
+  const allFilter = await request(
+    `/api/curriculum?programId=${fixture.programAId}&classification=All`,
+    registrarToken,
+  );
+  assert.equal(allFilter.status, 200);
+
+  const historyAssignment = await request("/api/curriculum", registrarToken, "POST", {
+    programId: fixture.programAId,
+    yearLevel: "1st Year",
+    semester: "1st Semester",
+    subjectId: fixture.subjectId,
+    classification: "Major",
+  });
+  assert.equal(historyAssignment.status, 201, JSON.stringify(historyAssignment.data));
+
+  const history = await request(`/api/academic-history/${fixture.studentNumber}`, registrarToken);
+  assert.equal(history.status, 200, JSON.stringify(history.data));
+  const programAHistory = history.data.enrollments.filter(
+    (entry) => entry.subjectId === fixture.subjectId && entry.programName === fixture.programAName,
+  );
+  assert.ok(
+    programAHistory.length > 0 && programAHistory.every((entry) => entry.classification === null),
+  );
+  const enrollments = await request(
+    `/api/enrollments?studentId=${fixture.studentNumber}`,
+    registrarToken,
+  );
+  assert.equal(enrollments.status, 200);
+  const programAEnrollments = enrollments.data.data.filter(
+    (entry) => entry.subjectId === fixture.subjectId && entry.programName === fixture.programAName,
+  );
+  assert.ok(
+    programAEnrollments.length > 0 &&
+      programAEnrollments.every((entry) => entry.classification === null),
+  );
+  const cor = await request(
+    `/api/cor/${fixture.studentNumber}?academicYearId=${fixture.yearId}&semesterId=${fixture.semesterOneId}`,
+    registrarToken,
+  );
+  assert.equal(cor.status, 200, JSON.stringify(cor.data));
+  assert.ok(
+    cor.data.subjects
+      .filter((entry) => entry.subjectId === fixture.subjectId)
+      .every((entry) => entry.classification === null),
+  );
+
+  const editedHistoryAssignment = await request(
+    `/api/curriculum/${historyAssignment.data.id}`,
+    registrarToken,
+    "PUT",
+    {
+      programId: fixture.programAId,
+      yearLevel: "1st Year",
+      semester: "1st Semester",
+      subjectId: fixture.subjectId,
+      classification: "Minor",
+    },
+  );
+  assert.equal(editedHistoryAssignment.status, 200);
+  assert.equal(editedHistoryAssignment.data.classification, "Minor");
+
+  const newEnrollment = await request("/api/enrollments", registrarToken, "POST", {
+    studentId: fixture.newStudentNumber,
+    offeringIds: [fixture.currentOfferingId],
+  });
+  assert.equal(newEnrollment.status, 201, JSON.stringify(newEnrollment.data));
+  assert.equal(newEnrollment.data[0]?.classification, "Minor");
+  const newStudentCor = await request(`/api/cor/${fixture.newStudentNumber}`, registrarToken);
+  assert.equal(newStudentCor.status, 200, JSON.stringify(newStudentCor.data));
+  assert.equal(newStudentCor.data.subjects[0]?.classification, "Minor");
+});
+
+test("bulk curriculum creation applies one classification atomically", async () => {
+  const id = crypto.randomUUID();
+  const subjectIds = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+  const db = openTestDatabase();
+  for (const [index, subjectId] of subjectIds.entries()) {
+    await dbRun(db, "INSERT INTO subjects (id, code, title, units) VALUES (?, ?, ?, ?)", [
+      subjectId,
+      `BULK-${index}-${id.slice(0, 8)}`,
+      `Bulk curriculum subject ${index + 1}`,
+      3,
+    ]);
+  }
+  await closeDatabase(db);
+
+  const payload = {
+    programId: fixture.programAId,
+    yearLevel: "1st Year",
+    semester: "1st Semester",
+    classification: "Minor",
+  };
+  const missingSubject = await request("/api/curriculum/bulk", registrarToken, "POST", {
+    ...payload,
+    subjectIds: [subjectIds[0], crypto.randomUUID()],
+  });
+  assert.equal(missingSubject.status, 404);
+  const invalidClassification = await request("/api/curriculum/bulk", registrarToken, "POST", {
+    ...payload,
+    subjectIds: [subjectIds[2]],
+    classification: "Core",
+  });
+  assert.equal(invalidClassification.status, 400);
+  const afterMissingSubject = await request(
+    `/api/curriculum?programId=${fixture.programAId}`,
+    registrarToken,
+  );
+  assert.ok(!afterMissingSubject.data.some((item) => item.subjectId === subjectIds[0]));
+
+  const created = await request("/api/curriculum/bulk", registrarToken, "POST", {
+    ...payload,
+    subjectIds: subjectIds.slice(0, 2),
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  assert.equal(created.data.length, 2);
+  assert.ok(created.data.every((item) => item.classification === "Minor"));
+
+  const duplicate = await request("/api/curriculum/bulk", registrarToken, "POST", {
+    ...payload,
+    subjectIds: [subjectIds[1], subjectIds[2]],
+  });
+  assert.equal(duplicate.status, 400);
+  const afterDuplicate = await request(
+    `/api/curriculum?programId=${fixture.programAId}`,
+    registrarToken,
+  );
+  assert.ok(!afterDuplicate.data.some((item) => item.subjectId === subjectIds[2]));
+
+  const repeatedSubject = await request("/api/curriculum/bulk", registrarToken, "POST", {
+    ...payload,
+    subjectIds: [subjectIds[2], subjectIds[2]],
+  });
+  assert.equal(repeatedSubject.status, 400);
+});
+
 test("academic metadata and dashboard counts remain consistent with distinct current-term students", async () => {
   const metadata = await request("/api/meta/academic-structure", adminToken);
   assert.equal(metadata.status, 200);
@@ -755,7 +1054,7 @@ test("academic metadata and dashboard counts remain consistent with distinct cur
     expectedSummaryEnrolled,
     JSON.stringify(analytics.data.studentEnrollmentSummary),
   );
-  const expectedAnnualStudents = baselineReport.annualStudents + 4;
+  const expectedAnnualStudents = baselineReport.annualStudents + 5;
   const adminDashboard = await request("/api/dashboard/admin", adminToken);
   assert.equal(adminDashboard.status, 200);
   assert.equal(adminDashboard.data.totalStudents, expectedAnnualStudents);

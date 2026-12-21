@@ -273,11 +273,12 @@ function RegistrarCor() {
             </p>
           </div>
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[700px] border-collapse text-xs">
+            <table className="w-full min-w-[780px] border-collapse text-xs">
               <thead className="bg-primary text-white">
                 <tr>
                   <th className="border p-2 text-left">Code</th>
                   <th className="border p-2 text-left">Description</th>
+                  <th className="border p-2 text-left">Classification</th>
                   <th className="border p-2 text-center">Units</th>
                   <th className="border p-2 text-left">Schedule</th>
                   <th className="border p-2 text-left">Instructor</th>
@@ -289,6 +290,7 @@ function RegistrarCor() {
                   <tr key={subject.enrollmentId}>
                     <td className="border p-2">{subject.subjectCode}</td>
                     <td className="border p-2">{subject.subjectTitle}</td>
+                    <td className="border p-2">{subject.classification || "Unclassified"}</td>
                     <td className="border p-2 text-center">{subject.units}</td>
                     <td className="border p-2">{subject.schedule || "TBA"}</td>
                     <td className="border p-2">{subject.facultyName || "Not Assigned"}</td>

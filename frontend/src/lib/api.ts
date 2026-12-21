@@ -263,8 +263,7 @@ export interface Subject {
 }
 
 export async function fetchSubjects(): Promise<Subject[]> {
-  const response = await request<{ data: Subject[] }>("/api/subjects");
-  return response.data;
+  return requestAllPages<Subject>("/api/subjects", new URLSearchParams());
 }
 
 export async function createSubject(subject: {
@@ -722,6 +721,7 @@ export interface StudentEnrollment {
   subjectId?: string;
   subjectCode?: string;
   subjectTitle?: string;
+  classification?: "Major" | "Minor" | null;
   units?: number;
   academicYear?: string;
   academicYearId?: string;
@@ -1092,6 +1092,7 @@ export interface CurriculumItem {
   subjectCode?: string;
   subjectTitle?: string;
   units?: number;
+  classification: "Major" | "Minor" | null;
 }
 
 export async function fetchCurriculum(filters?: {
@@ -1099,12 +1100,16 @@ export async function fetchCurriculum(filters?: {
   program?: string;
   yearLevel?: string;
   semester?: string;
+  classification?: "All" | "Major" | "Minor" | "Unclassified";
 }): Promise<CurriculumItem[]> {
   const params = new URLSearchParams();
   if (filters?.programId) params.set("programId", filters.programId);
   if (filters?.program) params.set("program", filters.program);
   if (filters?.yearLevel) params.set("yearLevel", filters.yearLevel);
   if (filters?.semester) params.set("semester", filters.semester);
+  if (filters?.classification && filters.classification !== "All") {
+    params.set("classification", filters.classification);
+  }
   const query = params.toString() ? `?${params.toString()}` : "";
   return request<CurriculumItem[]>(`/api/curriculum${query}`);
 }
@@ -1114,8 +1119,22 @@ export async function createCurriculumItem(item: {
   yearLevel: string;
   semester: string;
   subjectId: string;
+  classification: "Major" | "Minor";
 }): Promise<CurriculumItem> {
   return request<CurriculumItem>("/api/curriculum", {
+    method: "POST",
+    body: JSON.stringify(item),
+  });
+}
+
+export async function createCurriculumItems(item: {
+  programId: string;
+  yearLevel: string;
+  semester: string;
+  subjectIds: string[];
+  classification: "Major" | "Minor";
+}): Promise<CurriculumItem[]> {
+  return request<CurriculumItem[]>("/api/curriculum/bulk", {
     method: "POST",
     body: JSON.stringify(item),
   });
@@ -1129,7 +1148,13 @@ export async function deleteCurriculumItem(id: string): Promise<void> {
 
 export async function updateCurriculumItem(
   id: string,
-  item: { programId: string; yearLevel: string; semester: string; subjectId: string },
+  item: {
+    programId: string;
+    yearLevel: string;
+    semester: string;
+    subjectId: string;
+    classification: "Major" | "Minor";
+  },
 ): Promise<CurriculumItem> {
   return request<CurriculumItem>(`/api/curriculum/${id}`, {
     method: "PUT",
@@ -1153,6 +1178,7 @@ export interface CorData {
     enrollmentId: string;
     subjectCode: string;
     subjectTitle: string;
+    classification: "Major" | "Minor" | null;
     units: number;
     schedule?: string | null;
     room?: string | null;
@@ -1364,6 +1390,7 @@ export interface ReenrollmentOffering {
   id: string;
   subjectCode: string;
   subjectTitle: string;
+  classification: "Major" | "Minor" | null;
   units: number;
   schedule?: string | null;
   room?: string | null;
@@ -1878,6 +1905,7 @@ export interface CurriculumReportEntry {
   subjectCode: string;
   subjectTitle: string;
   units: number;
+  classification: "Major" | "Minor" | null;
 }
 
 export async function fetchReportCurriculum(): Promise<CurriculumReportEntry[]> {

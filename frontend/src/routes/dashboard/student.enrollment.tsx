@@ -285,6 +285,7 @@ function StudentEnrollment() {
                 <th className="px-4 py-3">Units</th>
                 <th className="px-4 py-3">Subject Code</th>
                 <th className="px-4 py-3">Description</th>
+                <th className="px-4 py-3">Classification</th>
                 {showSectionColumn && <th className="px-4 py-3">Section</th>}
                 <th className="px-4 py-3">Time</th>
                 <th className="px-4 py-3">Room</th>
@@ -297,7 +298,7 @@ function StudentEnrollment() {
               {terms.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={showSectionColumn ? 9 : 8}
+                    colSpan={showSectionColumn ? 10 : 9}
                     className="px-4 py-12 text-center text-sm text-muted-foreground"
                   >
                     No subject offerings enrolled yet. Contact your faculty or registrar for
@@ -308,7 +309,7 @@ function StudentEnrollment() {
                 terms.map((term) => (
                   <Fragment key={term.key}>
                     <tr className="bg-primary/10 text-primary">
-                      <td colSpan={showSectionColumn ? 9 : 8} className="px-4 py-2 font-medium">
+                      <td colSpan={showSectionColumn ? 10 : 9} className="px-4 py-2 font-medium">
                         {studentEnrollmentTermLabel(term)}
                       </td>
                     </tr>
@@ -323,6 +324,19 @@ function StudentEnrollment() {
                         </td>
                         <td className="max-w-[260px] truncate px-4 py-3">
                           {enrollment.subjectTitle || "—"}
+                        </td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={`rounded-full px-2 py-1 text-[11px] font-semibold ${
+                              enrollment.classification === "Major"
+                                ? "bg-primary/10 text-primary"
+                                : enrollment.classification === "Minor"
+                                  ? "bg-amber-100 text-amber-800"
+                                  : "bg-muted text-muted-foreground"
+                            }`}
+                          >
+                            {enrollment.classification || "Unclassified"}
+                          </span>
                         </td>
                         {showSectionColumn && (
                           <td className="px-4 py-3">{enrollment.sectionName || "—"}</td>
@@ -349,7 +363,7 @@ function StudentEnrollment() {
                     ))}
                     <tr>
                       <td
-                        colSpan={showSectionColumn ? 9 : 8}
+                        colSpan={showSectionColumn ? 10 : 9}
                         className="bg-primary/5 px-4 py-3 text-right font-semibold text-slate-900"
                       >
                         Total Enrolled Units: {term.totalUnits}
@@ -424,6 +438,17 @@ function StudentEnrollment() {
                         <span className="flex-1">
                           <strong>{offering.subjectCode}</strong> - {offering.subjectTitle} (
                           {offering.units} units)
+                          <span
+                            className={`ml-2 rounded-full px-2 py-1 text-[11px] font-semibold ${
+                              offering.classification === "Major"
+                                ? "bg-primary/10 text-primary"
+                                : offering.classification === "Minor"
+                                  ? "bg-amber-100 text-amber-800"
+                                  : "bg-muted text-muted-foreground"
+                            }`}
+                          >
+                            {offering.classification || "Unclassified"}
+                          </span>
                           <span className="block text-muted-foreground">
                             {offering.academicYear} · {offering.semester} ·{" "}
                             {offering.schedule || "TBA"} · {offering.sectionName || "—"} ·{" "}

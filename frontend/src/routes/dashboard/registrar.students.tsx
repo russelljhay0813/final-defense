@@ -280,7 +280,7 @@ function RegistrarStudents() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="font-heading text-sm font-semibold text-foreground">
-              Students with Finalized Failing Grades
+              Students with Failed Subjects
             </h2>
             <p className="text-xs text-muted-foreground">
               Exact failed subjects and academic periods
@@ -687,9 +687,7 @@ function RegistrarStudents() {
                           record.studentId === selectedStudent.studentId &&
                           record.status === "failed",
                       ).length === 0 ? (
-                        <p className="text-xs text-muted-foreground">
-                          No finalized failed subjects.
-                        </p>
+                        <p className="text-xs text-muted-foreground">No failed subjects.</p>
                       ) : (
                         <div className="space-y-2">
                           {performanceRecords
@@ -714,7 +712,7 @@ function RegistrarStudents() {
                                 <span className="text-muted-foreground">
                                   Prelim: {record.prelimGrade ?? "—"} | Midterm:{" "}
                                   {record.midtermGrade ?? "—"} | Final: {record.finalGrade ?? "—"} |
-                                  Overall: {record.grade ?? "—"} | Finalized
+                                  Overall: {record.grade ?? "—"} | Failed
                                 </span>
                               </div>
                             ))}
@@ -761,13 +759,13 @@ function RegistrarStudents() {
                                     </span>
                                     <span className="font-medium">
                                       {record.remark} |{" "}
-                                      {record.gradeStatus === "finalized"
-                                        ? "Finalized"
-                                        : record.gradeStatus === "submitted"
-                                          ? "Submitted"
-                                          : record.gradeStatus === "draft"
-                                            ? "Draft"
-                                            : "No grade status"}
+                                      {record.grade === null || record.grade === undefined
+                                        ? "No grade"
+                                        : record.grade < 0 || record.grade > 100
+                                          ? "Invalid"
+                                          : record.grade >= 75
+                                            ? "Passed"
+                                            : "Failed"}
                                     </span>
                                   </div>
                                 ))}

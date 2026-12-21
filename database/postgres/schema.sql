@@ -210,6 +210,7 @@ CREATE TABLE public."curriculum" (
   "yearLevel" TEXT NOT NULL,
   "semester" TEXT NOT NULL,
   "subjectId" TEXT NOT NULL,
+  "classification" TEXT,
   FOREIGN KEY ("programId") REFERENCES public."programs" ("id") ON DELETE CASCADE,
   FOREIGN KEY ("subjectId") REFERENCES public."subjects" ("id") ON DELETE CASCADE,
   UNIQUE ("programId", "yearLevel", "semester", "subjectId")
@@ -241,6 +242,7 @@ CREATE TABLE public."enrollments" (
   "subjectOfferingId" TEXT NOT NULL,
   "status" TEXT NOT NULL DEFAULT 'enrolled' CHECK ("status" IN ('enrolled', 'dropped', 'completed')),
   "enrolledAt" BIGINT NOT NULL,
+  "classification" TEXT,
   FOREIGN KEY ("studentId") REFERENCES public."students" ("id") ON DELETE CASCADE,
   FOREIGN KEY ("subjectOfferingId") REFERENCES public."subjectOfferings" ("id") ON DELETE CASCADE,
   UNIQUE ("studentId", "subjectOfferingId")

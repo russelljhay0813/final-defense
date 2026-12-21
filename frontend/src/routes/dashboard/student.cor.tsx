@@ -315,11 +315,12 @@ function StudentCor() {
               </p>
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[700px] border-collapse text-xs">
+              <table className="w-full min-w-[780px] border-collapse text-xs">
                 <thead className="bg-primary text-white">
                   <tr>
                     <th className="border px-3 py-2 text-left">Code</th>
                     <th className="border px-3 py-2 text-left">Description</th>
+                    <th className="border px-3 py-2 text-left">Classification</th>
                     <th className="border px-3 py-2 text-center">Units</th>
                     <th className="border px-3 py-2 text-left">Schedule</th>
                     <th className="border px-3 py-2 text-left">Instructor</th>
@@ -331,6 +332,9 @@ function StudentCor() {
                     <tr key={subject.enrollmentId}>
                       <td className="border px-3 py-2">{subject.subjectCode}</td>
                       <td className="border px-3 py-2">{subject.subjectTitle}</td>
+                      <td className="border px-3 py-2">
+                        {subject.classification || "Unclassified"}
+                      </td>
                       <td className="border px-3 py-2 text-center">{subject.units}</td>
                       <td className="border px-3 py-2">{subject.schedule || "TBA"}</td>
                       <td className="border px-3 py-2">{subject.facultyName || "Not Assigned"}</td>
@@ -381,18 +385,20 @@ function StudentCor() {
                     </p>
                     <table className="academic-history-table w-full border-collapse text-xs">
                       <colgroup>
-                        <col style={{ width: "9%" }} />
-                        <col style={{ width: "23%" }} />
+                        <col style={{ width: "8%" }} />
+                        <col style={{ width: "19%" }} />
+                        <col style={{ width: "11%" }} />
                         <col style={{ width: "6%" }} />
-                        <col style={{ width: "16%" }} />
-                        <col style={{ width: "17%" }} />
-                        <col style={{ width: "10%" }} />
+                        <col style={{ width: "14%" }} />
+                        <col style={{ width: "14%" }} />
+                        <col style={{ width: "9%" }} />
                         <col style={{ width: "19%" }} />
                       </colgroup>
                       <thead>
                         <tr className="bg-primary text-white">
                           <th className="border px-2 py-2 text-left">Code</th>
                           <th className="border px-2 py-2 text-left">Description</th>
+                          <th className="border px-2 py-2 text-left">Classification</th>
                           <th className="border px-2 py-2 text-center">Units</th>
                           <th className="border px-2 py-2 text-left">Instructor</th>
                           <th className="border px-2 py-2 text-left">Section</th>
@@ -419,6 +425,9 @@ function StudentCor() {
                             <tr key={enrollment.id}>
                               <td className="border px-2 py-2">{enrollment.subjectCode || "-"}</td>
                               <td className="border px-2 py-2">{enrollment.subjectTitle || "-"}</td>
+                              <td className="border px-2 py-2">
+                                {enrollment.classification || "Unclassified"}
+                              </td>
                               <td className="border px-2 py-2 text-center">
                                 {enrollment.units ?? 0}
                               </td>

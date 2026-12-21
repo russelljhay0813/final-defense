@@ -179,7 +179,15 @@ export async function getCurriculumSubjects(
   program: string,
   yearLevel: string,
   semester: string,
-): Promise<{ subjectId: string; code: string; title: string; units: number }[]> {
+): Promise<
+  {
+    subjectId: string;
+    code: string;
+    title: string;
+    units: number;
+    classification: "Major" | "Minor" | null;
+  }[]
+> {
   const items = await fetchCurriculum({ program });
   return items
     .filter((c) => c.yearLevel === yearLevel && c.semester === semester)
@@ -188,5 +196,6 @@ export async function getCurriculumSubjects(
       code: c.subjectCode || "",
       title: c.subjectTitle || "",
       units: c.units || 0,
+      classification: c.classification,
     }));
 }
